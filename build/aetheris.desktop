@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Aetheris
+Comment=Minecraft 26.3 Fabric Launcher
+Exec=/home/f1nya88/Projects/aetheris-launcher/dist/aetheris
+Icon=/home/f1nya88/Projects/aetheris-launcher/build/icon.png
+Terminal=false
+Categories=Game;
+StartupWMClass=aetheris
