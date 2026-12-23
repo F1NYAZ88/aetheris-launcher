@@ -120,7 +120,7 @@ func ProtectSecret(plain string) string {
 		uintptr(unsafe.Pointer(&outBlob)),
 	)
 	if r == 0 || outBlob.Data == nil {
-		return plain
+		return ""
 	}
 	defer func() {
 		_, _ = windows.LocalFree(windows.Handle(unsafe.Pointer(outBlob.Data)))
@@ -139,7 +139,7 @@ func UnprotectSecret(stored string) string {
 		return ""
 	}
 	if !strings.HasPrefix(stored, dpapiPrefix) {
-		return stored
+		return ""
 	}
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(stored, dpapiPrefix))
 	if err != nil || len(raw) == 0 {
@@ -166,8 +166,12 @@ func UnprotectSecret(stored string) string {
 
 // OpenPath opens a folder or file in Windows Explorer.
 func OpenPath(target string) error {
+	return openTarget(filepath.Clean(target))
+}
+
+func openTarget(target string) error {
 	verb, _ := windows.UTF16PtrFromString("open")
-	filePtr, err := windows.UTF16PtrFromString(filepath.Clean(target))
+	filePtr, err := windows.UTF16PtrFromString(target)
 	if err != nil {
 		return err
 	}
@@ -183,7 +187,7 @@ func OpenExternal(rawURL string) error {
 	if !strings.HasPrefix(rawURL, "https://") && !strings.HasPrefix(rawURL, "http://") {
 		return fmt.Errorf("unsupported URL")
 	}
-	return OpenPath(rawURL)
+	return openTarget(rawURL)
 }
 
 // SelectFolderDialog opens a native Windows folder selection dialog.

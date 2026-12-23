@@ -1,0 +1,50 @@
+{{ template "layout" . }}
+
+{{ define "title" }}{{ .App.Config.ApplicationName }}{{ end }}
+
+{{ define "content" }}
+  {{ template "header" . }}
+
+  <div class="auth-card">
+    <h1>{{ call .T "Log in" }}</h1>
+    <p class="auth-card-sub">Кабинет аккаунта, скинов и плащей для лаунчера Aetheris · 159.194.243.222</p>
+
+    {{ $dividerNeeded := false }}
+
+    {{ if gt (len .WebOIDCProviders) 0 }}
+      {{ range $provider := $.WebOIDCProviders }}
+        <p>
+          <a href="{{ $.App.FrontEndURL }}/web/oidc-sign-in/{{ $provider.Name }}?returnUrl={{ $.URL }}">{{ call $.T "Sign in with %s" $provider.Name }}</a>
+        </p>
+      {{ end }}
+      {{ $dividerNeeded = true }}
+    {{ end }}
+
+    {{ if .App.Config.AllowPasswordLogin }}
+      {{ if $dividerNeeded }}
+        <div class="divider">{{ call .T "or" }}</div>
+      {{ end }}
+      <form action="{{ .App.FrontEndURL }}/web/login" method="post">
+        <input type="text" name="username" placeholder="{{ call .T "Username" }}" required />
+        <input hidden name="returnUrl" value="{{ .URL }}" />
+        <input hidden name="destination" value="{{ .Destination }}" />
+        <input
+          type="password"
+          name="password"
+          placeholder="{{ call .T "Password" }}"
+          required
+        />
+        <input type="submit" value="{{ call .T "Log in" }}" />
+      </form>
+    {{ end }}
+  </div>
+
+  <div class="auth-meta">
+    <details>
+      <summary>Для сторонних лаунчеров (authlib-injector)</summary>
+      <p>URL сервера авторизации: <a href="{{ .App.AuthlibInjectorURL }}"><code>{{ .App.AuthlibInjectorURL }}</code></a></p>
+    </details>
+  </div>
+
+  {{ template "footer" . }}
+{{ end }}

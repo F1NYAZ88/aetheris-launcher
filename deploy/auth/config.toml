@@ -1,0 +1,49 @@
+# Drasl v4.0.2. Сначала закрытый запуск по инструкции из README.md.
+Domain = "wergb.ru"
+BaseURL = "https://wergb.ru"
+InstanceName = "Aetheris"
+ApplicationName = "Aetheris"
+ListenAddress = "127.0.0.1:25585"
+StateDirectory = "/var/lib/drasl"
+DataDirectory = "/opt/aetheris-auth/share/drasl"
+DefaultAdmins = ["F1NYAZ88"]
+PlayerUUIDGeneration = "offline"
+AllowChangingPlayerName = false
+DefaultMaxPlayerCount = 1
+MinPlayerNameLength = 3
+MaxPlayerNameLength = 16
+ValidPlayerNameRegex = "^[a-zA-Z0-9_]+$"
+AllowPasswordLogin = true
+MinPasswordLength = 12
+AllowSkins = true
+AllowCapes = true
+AllowTextureFromURL = false
+SkinSizeLimit = 64
+LogRequests = false
+EnableBackgroundEffect = false
+TokenStaleSec = 86400
+TokenExpireSec = 2592000
+
+# Один профиль при регистрации. Запрет создания дополнительных игроков.
+[CreateNewPlayer]
+Allow = false
+AllowChoosingUUID = false
+
+[RegistrationUsernamePassword.CreateNewPlayer]
+Allow = true
+RequireInvite = false
+AllowChoosingUUID = false
+
+[BodyLimit]
+Enable = true
+SizeLimitKiB = 1024
+
+[RateLimit]
+Enable = true
+RequestsPerSecond = 2.0
+Burst = 30
+
+[RequestCache]
+NumCounters = 10000
+MaxCost = 16777216
+BufferItems = 64

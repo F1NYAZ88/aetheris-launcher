@@ -96,6 +96,12 @@ func TestHTTPBridgeSecurityRPCAndSSE(t *testing.T) {
 	if stRes["serverIp"] != "159.194.243.222" {
 		t.Fatalf("unexpected serverIp: %v", stRes["serverIp"])
 	}
+	if _, ok := stRes["javaInstallations"]; ok {
+		t.Fatal("startup should not scan Java installations")
+	}
+	if stRes["installedVersions"] == nil || stRes["modpack"] == nil {
+		t.Fatal("missing installation summary")
+	}
 
 	// 4. Snow state & theme RPC persistence
 	upd := callRPC("settings:update", map[string]any{"snowEnabled": true, "theme": "light"})
@@ -159,5 +165,16 @@ func TestHTTPBridgeSecurityRPCAndSSE(t *testing.T) {
 	}
 	if !gotEvent {
 		t.Fatal("did not receive emitted SSE event")
+	}
+}
+
+func TestBusyInstallationRejectsConcurrentWrites(t *testing.T) {
+	a := &App{}
+	a.prepareMu.Lock()
+	defer a.prepareMu.Unlock()
+	for _, method := range []string{"game:launch", "modpack:sync"} {
+		if _, err := a.dispatchRPC(t.Context(), method, nil); err == nil {
+			t.Fatalf("%s allowed during another installation", method)
+		}
 	}
 }

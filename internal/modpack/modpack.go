@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"aetheris-launcher/internal/downloader"
@@ -200,63 +202,100 @@ func pickBestVersion(versions []modrinthVersion) *modrinthVersion {
 	return &versions[0]
 }
 
-func resolveProjectAndDeps(
-	ctx context.Context,
-	slugOrID string,
-	resolved map[string]TrackedModFile,
-	order *[]string,
-	visited map[string]bool,
-	onLog func(string),
-) {
-	if visited[slugOrID] {
-		return
-	}
-	visited[slugOrID] = true
+const modConcurrency = 4
 
-	versions, err := fetchModrinthVersions(ctx, slugOrID)
-	if err != nil {
-		if onLog != nil {
-			onLog(fmt.Sprintf("[Modpack] Ошибка запроса %s: %v\n", slugOrID, err))
+func fetchModBatch(ctx context.Context, batch []string) ([]*modrinthVersion, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	chosen := make([]*modrinthVersion, len(batch))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(modConcurrency, len(batch)) {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				i := int(next.Add(1) - 1)
+				if i >= len(batch) {
+					return
+				}
+				versions, err := fetchModrinthVersions(ctx, batch[i])
+				if err != nil {
+					cancel(fmt.Errorf("Modrinth (%s): %w", batch[i], err))
+					return
+				}
+				chosen[i] = pickBestVersion(versions)
+			}
+		})
+	}
+	wg.Wait()
+	return chosen, context.Cause(ctx)
+}
+
+// Resolve each layer of dependencies in parallel. Merge results in request order
+// so aliases, cycles and shared dependencies never schedule duplicate downloads.
+func resolveMods(ctx context.Context, selected []string, onProgress func(Progress), onLog func(string)) ([]TrackedModFile, error) {
+	required := make(map[string]bool)
+	for _, m := range CuratedMods {
+		required[m.Slug] = m.Required
+	}
+	visited := make(map[string]bool)
+	resolved := make(map[string]bool)
+	var files []TrackedModFile
+	for pending := selected; len(pending) > 0; {
+		var batch []string
+		for _, id := range pending {
+			if !visited[id] {
+				visited[id] = true
+				batch = append(batch, id)
+			}
 		}
-		return
-	}
-	chosen := pickBestVersion(versions)
-	if chosen == nil {
-		if onLog != nil {
-			onLog(fmt.Sprintf("[Modpack] Мод %q пока не имеет сборки под %s (пропущен).\n", slugOrID, TargetMCVersion))
-		}
-		return
-	}
-	if len(chosen.Files) == 0 {
-		return
-	}
-	file := chosen.Files[0]
-	for _, f := range chosen.Files {
-		if f.Primary {
-			file = f
+		pending = nil
+		if len(batch) == 0 {
 			break
 		}
-	}
-
-	if _, exists := resolved[chosen.ProjectID]; !exists {
-		*order = append(*order, chosen.ProjectID)
-	}
-	resolved[chosen.ProjectID] = TrackedModFile{
-		Slug:          slugOrID,
-		ProjectID:     chosen.ProjectID,
-		VersionNumber: chosen.VersionNumber,
-		Filename:      file.Filename,
-		URL:           file.URL,
-		SHA1:          file.Hashes.SHA1,
-	}
-	visited[chosen.ProjectID] = true
-
-	for _, dep := range chosen.Dependencies {
-		if dep.DependencyType != "required" || dep.ProjectID == "" || visited[dep.ProjectID] {
-			continue
+		chosen, err := fetchModBatch(ctx, batch)
+		if err != nil {
+			return nil, err
 		}
-		resolveProjectAndDeps(ctx, dep.ProjectID, resolved, order, visited, onLog)
+		for i, v := range chosen {
+			id := batch[i]
+			if v == nil || len(v.Files) == 0 {
+				if required[id] {
+					return nil, fmt.Errorf("для %s нет сборки под Minecraft %s", id, TargetMCVersion)
+				}
+				if onLog != nil {
+					onLog(fmt.Sprintf("[Modpack] Мод %q пока не имеет сборки под %s (пропущен).\n", id, TargetMCVersion))
+				}
+				continue
+			}
+
+			if resolved[v.ProjectID] {
+				continue
+			}
+			resolved[v.ProjectID] = true
+			visited[v.ProjectID] = true
+			file := v.Files[0]
+			for _, f := range v.Files {
+				if f.Primary {
+					file = f
+					break
+				}
+			}
+			files = append(files, TrackedModFile{
+				Slug: id, ProjectID: v.ProjectID, VersionNumber: v.VersionNumber,
+				Filename: file.Filename, URL: file.URL, SHA1: file.Hashes.SHA1,
+			})
+			for _, dep := range v.Dependencies {
+				if dep.DependencyType == "required" && dep.ProjectID != "" {
+					required[dep.ProjectID] = true
+					pending = append(pending, dep.ProjectID)
+				}
+			}
+		}
+		if onProgress != nil {
+			onProgress(Progress{Stage: "mods", Message: fmt.Sprintf("Найдено файлов на Modrinth: %d", len(files)), Percent: 20})
+		}
 	}
+	return files, nil
 }
 
 func quarantineIncompatibleJars(modsDir string, onLog func(string)) {
@@ -283,9 +322,8 @@ func quarantineIncompatibleJars(modsDir string, onLog func(string)) {
 	}
 }
 
-func isPackAlreadySynced(gameDir string, enabledSlugs []string) bool {
-	saved := readSavedManifest(gameDir)
-	if saved == nil || saved.MCVersion != TargetMCVersion {
+func isPackAlreadySynced(gameDir string, saved *SavedManifest, enabledSlugs []string) bool {
+	if saved == nil || saved.MCVersion != TargetMCVersion || saved.Loader != TargetLoader || len(saved.Files) == 0 {
 		return false
 	}
 	savedSet := make(map[string]bool, len(saved.SelectedSlugs))
@@ -352,11 +390,12 @@ func SyncModpackTarget(
 		}
 	}
 
-	if !forceRefresh && isPackAlreadySynced(gameDir, normalized) {
+	prev := readSavedManifest(gameDir)
+	if !forceRefresh && isPackAlreadySynced(gameDir, prev, normalized) {
 		if onProgress != nil {
 			onProgress(Progress{Stage: "mods", Message: fmt.Sprintf("Моды %s проверены и готовы.", TargetMCVersion), Percent: 10})
 		}
-		return readSavedManifest(gameDir), nil
+		return prev, nil
 	}
 
 	if onProgress != nil {
@@ -366,49 +405,63 @@ func SyncModpackTarget(
 		onLog(fmt.Sprintf("[Modpack] Синхронизация сборки %s (%d выбранных модов)...\n", TargetMCVersion, len(normalized)))
 	}
 
-	resolvedMap := make(map[string]TrackedModFile)
-	var order []string
-	visited := make(map[string]bool)
-
-	for i, slug := range normalized {
-		if onProgress != nil {
-			pct := 5 + ((i+1)*20)/len(normalized)
-			onProgress(Progress{Stage: "mods", Message: fmt.Sprintf("Проверка Modrinth: %s...", slug), Percent: pct})
+	targetFiles, err := resolveMods(ctx, normalized, onProgress, onLog)
+	if err != nil {
+		return nil, err
+	}
+	// Stage new files separately. A failed transfer must not leave a mix of old
+	// and new versions in the directory that Fabric scans on the next launch.
+	staging, err := os.MkdirTemp(modsDir, ".aetheris-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(staging)
+	targetNames := make(map[string]bool, len(targetFiles))
+	tasks := make([]downloader.DownloadTask, 0, len(targetFiles))
+	for _, item := range targetFiles {
+		if !filepath.IsLocal(item.Filename) || filepath.Base(item.Filename) != item.Filename || targetNames[item.Filename] {
+			return nil, fmt.Errorf("некорректное или повторяющееся имя мода: %q", item.Filename)
 		}
-		resolveProjectAndDeps(ctx, slug, resolvedMap, &order, visited, onLog)
+		targetNames[item.Filename] = true
+		if downloader.FileMatchesSHA1(filepath.Join(modsDir, item.Filename), item.SHA1) {
+			continue
+		}
+		tasks = append(tasks, downloader.DownloadTask{
+			URL: item.URL, DestPath: filepath.Join(staging, item.Filename), SHA1: item.SHA1,
+		})
+	}
+	err = downloader.DownloadBatch(ctx, tasks, modConcurrency, func(p downloader.BatchProgress) {
+		if onProgress != nil && p.Total > 0 {
+			onProgress(Progress{
+				Stage: "mods", Percent: 25 + p.Completed*35/p.Total,
+				Message: fmt.Sprintf("Моды (%d/%d) · %s", p.Completed, p.Total, p.Label),
+			})
+		}
+	})
+	if err != nil {
+		return nil, err
 	}
 
-	targetFiles := make([]TrackedModFile, 0, len(order))
-	targetNames := make(map[string]bool, len(order))
-	for _, pid := range order {
-		f := resolvedMap[pid]
-		targetFiles = append(targetFiles, f)
-		targetNames[f.Filename] = true
+	for _, task := range tasks {
+		name := filepath.Base(task.DestPath)
+		if err := os.Rename(task.DestPath, filepath.Join(modsDir, name)); err != nil {
+			return nil, err
+		}
+		if onLog != nil {
+			onLog(fmt.Sprintf("[Modpack] Скачан %s\n", name))
+		}
 	}
 
-	if prev := readSavedManifest(gameDir); prev != nil {
+	if prev != nil {
 		for _, oldFile := range prev.Files {
-			if !targetNames[oldFile.Filename] {
-				_ = os.Remove(filepath.Join(modsDir, oldFile.Filename))
+			if !targetNames[oldFile.Filename] && filepath.IsLocal(oldFile.Filename) && filepath.Base(oldFile.Filename) == oldFile.Filename {
+				if err := os.Remove(filepath.Join(modsDir, oldFile.Filename)); err != nil && !os.IsNotExist(err) {
+					return nil, err
+				}
 				if onLog != nil {
 					onLog(fmt.Sprintf("[Modpack] Удалён отключённый/устаревший мод: %s\n", oldFile.Filename))
 				}
 			}
-		}
-	}
-
-	for i, item := range targetFiles {
-		dest := filepath.Join(modsDir, item.Filename)
-		if onProgress != nil {
-			pct := 25 + ((i+1)*35)/len(targetFiles)
-			onProgress(Progress{Stage: "mods", Message: fmt.Sprintf("Загрузка модов (%d/%d): %s", i+1, len(targetFiles), item.Filename), Percent: pct})
-		}
-		skipped, err := downloader.DownloadFile(ctx, item.URL, dest, item.SHA1)
-		if err != nil {
-			return nil, err
-		}
-		if !skipped && onLog != nil {
-			onLog(fmt.Sprintf("[Modpack] Скачан %s (%s)\n", item.Filename, item.VersionNumber))
 		}
 	}
 

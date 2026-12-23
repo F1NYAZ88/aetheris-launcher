@@ -16,6 +16,7 @@ type Account struct {
 	Type     string `json:"type"`
 	Username string `json:"username"`
 	UUID     string `json:"uuid"`
+	Session  string `json:"session,omitempty"` // protected Yggdrasil tokens, never sent to the renderer
 }
 
 // PublicAccount omits internal credentials when sent to the renderer UI.
@@ -214,7 +215,7 @@ func (s *Store) saveLocked() error {
 	return os.Rename(tmpPath, s.configPath)
 }
 
-// GetAll returns a copy of the full config including decrypted tokens.
+// GetAll returns a copy of the full config. Session fields remain protected.
 func (s *Store) GetAll() Config {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -334,7 +335,7 @@ func (s *Store) UpdateSettings(partial map[string]any) PublicConfig {
 	return s.toPublicLocked()
 }
 
-// GetAccountByID returns the matching account or the first account if selectedID is nil/missing.
+// GetAccountByID returns only the requested account. Never silently fall back to Offline.
 func (s *Store) GetAccountByID(id *string) *Account {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -349,10 +350,12 @@ func (s *Store) GetAccountByID(id *string) *Account {
 	return nil
 }
 
-// UpsertAccount adds or updates an account and selects it if none is active.
-func (s *Store) UpsertAccount(account Account) Account {
+// SaveAccount persists a newly authenticated profile or a rotated session.
+func (s *Store) SaveAccount(account Account, selectNow bool) (PublicConfig, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	prev := s.cfg
+	s.cfg.Accounts = append([]Account(nil), prev.Accounts...)
 	idx := -1
 	for i, existing := range s.cfg.Accounts {
 		if existing.ID == account.ID {
@@ -365,18 +368,26 @@ func (s *Store) UpsertAccount(account Account) Account {
 	} else {
 		s.cfg.Accounts = append(s.cfg.Accounts, account)
 	}
-	if s.cfg.SelectedAccountId == nil || *s.cfg.SelectedAccountId == "" {
+	if selectNow || s.cfg.SelectedAccountId == nil || *s.cfg.SelectedAccountId == "" {
 		id := account.ID
 		s.cfg.SelectedAccountId = &id
 	}
-	_ = s.saveLocked()
-	return account
+	return s.commitAccountsLocked(prev)
+}
+
+func (s *Store) commitAccountsLocked(prev Config) (PublicConfig, error) {
+	if err := s.saveLocked(); err != nil {
+		s.cfg = prev
+		return PublicConfig{}, err
+	}
+	return s.toPublicLocked(), nil
 }
 
 // RemoveAccount deletes an account by ID and reassigns SelectedAccountId if needed.
-func (s *Store) RemoveAccount(id string) PublicConfig {
+func (s *Store) RemoveAccount(id string) (PublicConfig, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	prev := s.cfg
 	filtered := make([]Account, 0, len(s.cfg.Accounts))
 	for _, acc := range s.cfg.Accounts {
 		if acc.ID != id {
@@ -392,8 +403,7 @@ func (s *Store) RemoveAccount(id string) PublicConfig {
 			s.cfg.SelectedAccountId = nil
 		}
 	}
-	_ = s.saveLocked()
-	return s.toPublicLocked()
+	return s.commitAccountsLocked(prev)
 }
 
 func asInt(val any) (int, bool) {

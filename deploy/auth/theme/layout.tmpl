@@ -1,0 +1,39 @@
+{{ define "base" }}
+  <!doctype html>
+  <html lang="{{ .L.GetLanguage }}">
+    <head>
+      <meta charset="utf-8" />
+      <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+      <meta name="viewport" content="minimum-scale=1, width=device-width, initial-scale=1.0" />
+      <meta
+        name="description"
+        content="{{ call .T "A self-hosted API server for Minecraft" }}"
+      />
+      <link rel="icon" href="{{ .App.PublicURL }}/icon.png" />
+      <link
+        rel="manifest"
+        href="{{ .App.FrontEndURL }}/web/manifest.webmanifest"
+      />
+      <style>
+        html { background-color: #111214; }
+        @media (prefers-color-scheme: light) {
+          html:not([data-theme="dark"]) { background-color: #f5f5f7; }
+        }
+        html[data-theme="light"] { background-color: #f5f5f7; }
+      </style>
+      <script src="{{ .App.PublicURL }}/theme.js"></script>
+      <link
+        rel="stylesheet"
+        href="{{ .App.PublicURL }}/style.css"
+      />
+      {{ block "head" . }}{{ end }}
+      <title>{{ block "title" . }}{{ end }}</title>
+    </head>
+    <body>
+      <div id="background"></div>
+      <main id="content">
+        {{ block "content" . }}{{ end }}
+      </main>
+    </body>
+  </html>
+{{ end }}

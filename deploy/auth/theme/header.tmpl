@@ -1,0 +1,47 @@
+{{ define "header" }}
+  <nav class="header-nav">
+    <div>
+      <a class="logo" href="{{ .App.FrontEndURL }}">
+        <svg class="logo-svg" viewBox="0 0 100 100" aria-hidden="true">
+          <polygon points="50,8 50,26 25,62 12,62" fill="var(--c-left-top)" />
+          <polygon points="12,62 25,62 41,80 41,92" fill="var(--c-left-bot)" />
+          <polygon points="50,8 88,62 75,62 50,26" fill="var(--c-right-top)" />
+          <polygon points="88,62 59,92 59,80 75,62" fill="var(--c-right-bot)" />
+          <polygon points="50,38 37,58 50,58" fill="var(--c-core-tl)" />
+          <polygon points="50,38 50,58 63,58" fill="var(--c-core-tr)" />
+          <polygon points="37,58 50,77 50,58" fill="var(--c-core-bl)" />
+          <polygon points="63,58 50,58 50,77" fill="var(--c-core-br)" />
+        </svg>{{ .App.Config.ApplicationName }}
+      </a>
+    </div>
+    <div class="header-actions">
+      {{ if .User }}
+        {{ if .User.IsAdmin }}
+          <a href="{{ .App.FrontEndURL }}/web/admin">{{ call .T "Admin" }}</a>
+        {{ end }}
+        <a href="{{ .App.FrontEndURL }}/web/user"
+          >{{ call .T "%s's Account" .User.Username }}</a
+        >
+        <form
+          action="{{ .App.FrontEndURL }}/web/logout"
+          method="post"
+        >
+          <input type="submit" value="{{ call .T "Log out" }}" />
+        </form>
+      {{ else }}
+        <a href="{{ .App.FrontEndURL }}/web/registration">{{ call .T "Registration" }}</a>
+      {{ end }}
+      <button type="button" class="theme-toggle" id="aetherisThemeToggle" aria-label="Переключить тему" title="Переключить тему"></button>
+    </div>
+  </nav>
+
+  {{ if .ErrorMessage }}
+    <p class="error-message">{{ .ErrorMessage }}</p>
+  {{ end }}
+  {{ if .SuccessMessage }}
+    <p class="success-message">{{ .SuccessMessage }}</p>
+  {{ end }}
+  {{ if .WarningMessage }}
+    <p class="warning-message">{{ .WarningMessage }}</p>
+  {{ end }}
+{{ end }}

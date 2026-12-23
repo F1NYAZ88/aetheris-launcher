@@ -1,0 +1,29 @@
+[Unit]
+Description=Aetheris Drasl (Yggdrasil)
+After=network.target
+
+[Service]
+User=drasl
+Group=drasl
+StateDirectory=drasl
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/drasl
+ExecStart=/opt/aetheris-auth/bin/drasl --config /etc/drasl/config.toml
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+Environment=GOMEMLIMIT=256MiB GOMAXPROCS=2
+MemoryHigh=320M
+MemoryMax=512M
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

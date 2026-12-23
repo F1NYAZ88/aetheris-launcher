@@ -79,10 +79,14 @@
     setWindowTheme: (theme) => rpc('window:setTheme', theme || 'dark'),
     openGameDir: () => rpc('shell:openGameDir'),
     openModsDir: () => rpc('shell:openModsDir'),
+    openScreenshotsDir: () => rpc('shell:openScreenshotsDir'),
     openExternal: (url) => rpc('shell:openExternal', url),
     detectJava: () => rpc('java:detect'),
 
     loginOffline: (username) => rpc('auth:loginOffline', username),
+    loginDrasl: (login, password) => rpc('auth:loginDrasl', { login, password }),
+    refreshAccount: (id) => rpc('auth:refresh', id),
+    forgetLocal: (id) => rpc('auth:forgetLocal', id),
     selectAccount: (id) => rpc('auth:selectAccount', id),
     removeAccount: (id) => rpc('auth:removeAccount', id),
 

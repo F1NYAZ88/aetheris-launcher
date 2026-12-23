@@ -132,7 +132,7 @@ func DownloadFile(ctx context.Context, url, destPath, expectedSHA1 string) (skip
 	return false, nil
 }
 
-// DownloadBatch executes tasks concurrently using up to concurrency workers.
+// DownloadBatch executes tasks concurrently and reports completions in order of arrival.
 func DownloadBatch(ctx context.Context, tasks []DownloadTask, concurrency int, onProgress func(BatchProgress)) error {
 	total := len(tasks)
 	if total == 0 {
@@ -149,7 +149,8 @@ func DownloadBatch(ctx context.Context, tasks []DownloadTask, concurrency int, o
 	}
 
 	var nextIdx atomic.Int64
-	var completed atomic.Int64
+	var progressMu sync.Mutex
+	completed := 0
 	var errOnce sync.Once
 	var firstErr error
 	var wg sync.WaitGroup
@@ -177,18 +178,23 @@ func DownloadBatch(ctx context.Context, tasks []DownloadTask, concurrency int, o
 					})
 					return
 				}
-				done := int(completed.Add(1))
 				if onProgress != nil {
 					label := task.Label
 					if label == "" {
 						label = filepath.Base(task.DestPath)
 					}
-					onProgress(BatchProgress{Completed: done, Total: total, Label: label})
+					progressMu.Lock()
+					completed++
+					onProgress(BatchProgress{Completed: completed, Total: total, Label: label})
+					progressMu.Unlock()
 				}
 			}
 		}()
 	}
 
 	wg.Wait()
-	return firstErr
+	if firstErr != nil {
+		return firstErr
+	}
+	return ctx.Err()
 }

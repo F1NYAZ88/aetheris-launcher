@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" aria-hidden="true">
+  <style>
+    .lt { fill: #f5f5f7; }
+    .lb { fill: #d1d1d6; }
+    .rt { fill: #dcdce0; }
+    .rb { fill: #98989f; }
+    .ctl { fill: #ffffff; }
+    .ctr { fill: #e5e5ea; }
+    .cbl { fill: #c7c7cc; }
+    .cbr { fill: #8e8e93; }
+    @media (prefers-color-scheme: light) {
+      .lt { fill: #3a3a3c; }
+      .lb { fill: #1d1d1f; }
+      .rt { fill: #515154; }
+      .rb { fill: #2c2c2e; }
+      .ctl { fill: #6e6e73; }
+      .ctr { fill: #48484a; }
+      .cbl { fill: #3a3a3c; }
+      .cbr { fill: #1d1d1f; }
+    }
+  </style>
+  <polygon class="lt" points="50,8 50,26 25,62 12,62" />
+  <polygon class="lb" points="12,62 25,62 41,80 41,92" />
+  <polygon class="rt" points="50,8 88,62 75,62 50,26" />
+  <polygon class="rb" points="88,62 59,92 59,80 75,62" />
+  <polygon class="ctl" points="50,38 37,58 50,58" />
+  <polygon class="ctr" points="50,38 50,58 63,58" />
+  <polygon class="cbl" points="37,58 50,77 50,58" />
+  <polygon class="cbr" points="63,58 50,58 50,77" />
+</svg>

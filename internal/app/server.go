@@ -43,9 +43,11 @@ type sseEvent struct {
 // App coordinates config storage, Minecraft launch lifecycle, SSE events, and RPC serving.
 type App struct {
 	store *store.Store
+	ygg   *auth.Yggdrasil
 	hooks PlatformHooks
 	token string
 
+	prepareMu   sync.Mutex // Launch and manual sync both write to the same installation.
 	gameMu      sync.Mutex
 	runningGame *launcher.RunningGame
 
@@ -61,6 +63,7 @@ func NewApp(cfgStore *store.Store, hooks PlatformHooks) (*App, error) {
 	}
 	return &App{
 		store: cfgStore,
+		ygg:   auth.NewYggdrasil(),
 		hooks: hooks,
 		token: hex.EncodeToString(tokBytes),
 		subs:  make(map[chan sseEvent]struct{}),
@@ -224,8 +227,9 @@ func (a *App) handleRPC(w http.ResponseWriter, r *http.Request) {
 		Method string          `json:"method"`
 		Params json.RawMessage `json:"params"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+	w.Header().Set("Cache-Control", "no-store")
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "некорректный запрос"})
 		return
 	}
 
@@ -254,14 +258,24 @@ func decodeParam[T any](raw json.RawMessage) (T, error) {
 }
 
 func (a *App) dispatchRPC(ctx context.Context, method string, rawParams json.RawMessage) (any, error) {
+	// Serialize token rotation, login and logout with game preparation.
+	if method == "game:launch" || method == "modpack:sync" || strings.HasPrefix(method, "auth:") {
+		if !a.prepareMu.TryLock() {
+			return nil, errors.New("уже идёт подготовка игры")
+		}
+		defer a.prepareMu.Unlock()
+		a.gameMu.Lock()
+		running := a.runningGame != nil
+		a.gameMu.Unlock()
+		if running && method != "auth:selectAccount" && method != "auth:loginOffline" {
+			return nil, errors.New("игра уже запущена")
+		}
+	}
+
 	switch method {
 	case "app:getState":
 		settings := a.store.GetPublicSettings()
 		installed := versions.GetInstalledVersions(settings.GameDir)
-		javas := java.DetectJavaInstallations()
-		if javas == nil {
-			javas = []java.Installation{}
-		}
 		pack := modpack.GetModpackStatus(settings.GameDir, settings.EnabledMods)
 		a.gameMu.Lock()
 		isRunning := a.runningGame != nil
@@ -271,7 +285,6 @@ func (a *App) dispatchRPC(ctx context.Context, method string, rawParams json.Raw
 			"serverIp":          serverping.DefaultServerIP,
 			"systemRamMb":       platform.SystemRAMMB(),
 			"installedVersions": installed,
-			"javaInstallations": javas,
 			"modpack":           pack,
 			"isGameRunning":     isRunning,
 		}, nil
@@ -282,7 +295,7 @@ func (a *App) dispatchRPC(ctx context.Context, method string, rawParams json.Raw
 			return nil, err
 		}
 		updated := a.store.UpdateSettings(partial)
-		if a.hooks.SetWindowTheme != nil {
+		if _, ok := partial["theme"]; ok && a.hooks.SetWindowTheme != nil {
 			a.hooks.SetWindowTheme(updated.Theme != "light")
 		}
 		return updated, nil
@@ -332,15 +345,18 @@ func (a *App) dispatchRPC(ctx context.Context, method string, rawParams json.Raw
 		}
 		return serverping.PingMinecraftServer(addr, 4*time.Second), nil
 
-	case "shell:openGameDir":
+	case "shell:openGameDir", "shell:openModsDir", "shell:openScreenshotsDir":
 		dir := a.store.GetAll().GameDir
-		_ = os.MkdirAll(dir, 0o755)
+		switch method {
+		case "shell:openModsDir":
+			dir = filepath.Join(dir, "mods")
+		case "shell:openScreenshotsDir":
+			dir = filepath.Join(dir, "screenshots")
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
 		return nil, platform.OpenPath(dir)
-
-	case "shell:openModsDir":
-		modsDir := filepath.Join(a.store.GetAll().GameDir, "mods")
-		_ = os.MkdirAll(modsDir, 0o755)
-		return nil, platform.OpenPath(modsDir)
 
 	case "shell:openExternal":
 		u, err := decodeParam[string](rawParams)
@@ -365,8 +381,36 @@ func (a *App) dispatchRPC(ctx context.Context, method string, rawParams json.Raw
 		if err != nil {
 			return nil, err
 		}
-		a.store.UpsertAccount(acc)
-		return a.store.UpdateSettings(map[string]any{"selectedAccountId": acc.ID}), nil
+		return a.store.SaveAccount(acc, true)
+
+	case "auth:loginDrasl":
+		credentials, err := decodeParam[struct {
+			Login    string `json:"login"`
+			Password string `json:"password"`
+		}](rawParams)
+		if err != nil {
+			return nil, errors.New("неверный формат данных входа")
+		}
+		acc, err := a.ygg.Login(ctx, credentials.Login, credentials.Password)
+		if err != nil {
+			return nil, err
+		}
+		return a.store.SaveAccount(acc, true)
+
+	case "auth:refresh":
+		id, err := decodeParam[string](rawParams)
+		if err != nil {
+			return nil, err
+		}
+		acc := a.store.GetAccountByID(&id)
+		if acc == nil || acc.Type != "drasl" {
+			return nil, errors.New("профиль Aetheris не найден")
+		}
+		next, _, err := a.ygg.Refresh(ctx, *acc)
+		if err != nil {
+			return nil, err
+		}
+		return a.store.SaveAccount(next, false)
 
 	case "auth:selectAccount":
 		id, err := decodeParam[string](rawParams)
@@ -380,7 +424,20 @@ func (a *App) dispatchRPC(ctx context.Context, method string, rawParams json.Raw
 		if err != nil {
 			return nil, err
 		}
-		return a.store.RemoveAccount(id), nil
+		acc := a.store.GetAccountByID(&id)
+		if acc != nil && acc.Type == "drasl" {
+			if err := a.ygg.Logout(ctx, *acc); err != nil {
+				return nil, errors.New("не удалось отозвать токен в Drasl. Повторите выход или удалите сессию только на этом устройстве")
+			}
+		}
+		return a.store.RemoveAccount(id)
+
+	case "auth:forgetLocal":
+		id, err := decodeParam[string](rawParams)
+		if err != nil {
+			return nil, err
+		}
+		return a.store.RemoveAccount(id)
 
 	case "modpack:getStatus":
 		cfg := a.store.GetPublicSettings()
@@ -426,18 +483,23 @@ func (a *App) dispatchRPC(ctx context.Context, method string, rawParams json.Raw
 		}, nil
 
 	case "game:launch":
-		a.gameMu.Lock()
-		if a.runningGame != nil {
-			a.gameMu.Unlock()
-			return nil, errors.New("игра уже запущена")
-		}
-		a.gameMu.Unlock()
-
 		opts, _ := decodeParam[map[string]any](rawParams)
 		cfg := a.store.GetAll()
 		acc := a.store.GetAccountByID(cfg.SelectedAccountId)
 		if acc == nil {
 			return nil, errors.New("добавьте или выберите игровой аккаунт")
+		}
+		var accessToken string
+		if acc.Type == "drasl" {
+			a.Emit("launcher:progress", modpack.Progress{Stage: "auth", Message: "Обновление сессии Aetheris…"})
+			next, token, err := a.ygg.Refresh(ctx, *acc)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := a.store.SaveAccount(next, false); err != nil {
+				return nil, err
+			}
+			accessToken = token
 		}
 
 		targetVersion, err := versions.EnsureTargetFabricInstalled(ctx, cfg.GameDir, func(p modpack.Progress) {
@@ -502,15 +564,19 @@ func (a *App) dispatchRPC(ctx context.Context, method string, rawParams json.Raw
 			logMu.Unlock()
 		}
 
+		// A JVM can exit before the launching goroutine has registered it.
+		registered := make(chan struct{})
 		rg, err := launcher.PrepareAndLaunch(
 			ctx,
 			targetVersion,
 			*acc,
+			accessToken,
 			cfg,
 			serverIP,
 			func(p modpack.Progress) { a.Emit("launcher:progress", p) },
 			queueLog,
 			func(code int, errMsg string) {
+				<-registered
 				flushLogs()
 				a.gameMu.Lock()
 				a.runningGame = nil
@@ -535,6 +601,7 @@ func (a *App) dispatchRPC(ctx context.Context, method string, rawParams json.Raw
 		if cfg.CloseLauncherOnStart && a.hooks.SetWindowVisible != nil {
 			a.hooks.SetWindowVisible(false)
 		}
+		close(registered)
 		return map[string]any{"pid": 1, "versionId": targetVersion}, nil
 
 	case "game:kill":

@@ -50,11 +50,16 @@ func TestStoreMigrationsAndUpdates(t *testing.T) {
 	}
 
 	acc := Account{ID: "offline:alex", Type: "offline", Username: "Alex", UUID: "1111"}
-	s.UpsertAccount(acc)
+	if _, err := s.SaveAccount(acc, true); err != nil {
+		t.Fatal(err)
+	}
 	if sel := s.GetPublicSettings().SelectedAccountId; sel == nil || *sel != "offline:alex" {
 		t.Fatalf("expected account auto-selected, got %v", sel)
 	}
-	afterDel := s.RemoveAccount("offline:alex")
+	afterDel, err := s.RemoveAccount("offline:alex")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(afterDel.Accounts) != 0 || afterDel.SelectedAccountId != nil {
 		t.Fatalf("expected empty accounts after removal: %+v", afterDel)
 	}

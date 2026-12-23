@@ -1,0 +1,71 @@
+{
+	admin off
+	servers {
+		protocols h1 h2
+		timeouts {
+			read_header 5s
+			read_body 10s
+			write 15s
+			idle 30s
+		}
+	}
+}
+
+wergb.ru {
+	tls {
+		issuer acme {
+			dir https://acme-v02.api.letsencrypt.org/directory
+		}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		-Server
+	}
+
+	@private path /drasl/api/* /web/delete-user* /web/delete-player* /web/create-player*
+	@login {
+		method POST
+		path /web/login* /auth/authenticate* /authlib-injector/authserver/authenticate* /authenticate* /auth/signout* /authlib-injector/authserver/signout* /signout*
+	}
+	@register {
+		method POST
+		path /web/register* /web/complete-registration*
+	}
+	@general {
+		not path /session/minecraft/hasJoined /session/session/minecraft/hasJoined /authlib-injector/sessionserver/session/minecraft/hasJoined
+	}
+
+	route {
+		respond @private 403
+		request_body {
+			max_size 1MiB
+		}
+		rate_limit @login {
+			zone login {
+				key {http.request.remote.host}
+				events 10
+				window 1m
+			}
+		}
+		rate_limit @register {
+			zone registration {
+				key {http.request.remote.host}
+				events 3
+				window 15m
+			}
+		}
+		rate_limit @general {
+			zone general {
+				key {http.request.remote.host}
+				events 120
+				window 1m
+			}
+		}
+		reverse_proxy 127.0.0.1:25585
+	}
+}

@@ -1,0 +1,13 @@
+[Unit]
+Description=Aetheris per-IP firewall limits for HTTP/HTTPS (80/443)
+After=network-online.target ufw.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/aetheris-auth/bin/apply-web-limits.sh start
+ExecStop=/opt/aetheris-auth/bin/apply-web-limits.sh stop
+
+[Install]
+WantedBy=multi-user.target

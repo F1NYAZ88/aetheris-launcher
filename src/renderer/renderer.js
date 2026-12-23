@@ -4,9 +4,11 @@ const state = {
   systemRamMb: 8192,
   installedVersions: [],
   modpack: null,
-  javaInstallations: [],
+  javaInstallations: null,
   isGameRunning: false,
-  isBusy: false,
+  operation: '',
+  savingMods: false,
+  modFilter: 'all',
   snowEnabled: false,
   windowActive: !document.hidden,
   activeTab: 'play',
@@ -131,13 +133,17 @@ async function copyText(text) {
   ta.style.position = 'fixed';
   ta.style.opacity = '0';
   document.body.appendChild(ta);
-  ta.select();
-  document.execCommand('copy');
-  ta.remove();
+  try {
+    ta.select();
+    if (!document.execCommand('copy')) throw new Error('Буфер обмена недоступен');
+  } finally {
+    ta.remove();
+  }
 }
 
 function showToast(message, isError = false) {
   const container = el('toastContainer');
+  if (container.childElementCount >= 3) container.firstElementChild.remove();
   const item = document.createElement('div');
   item.className = `toast${isError ? ' error' : ''}`;
   item.textContent = message;
@@ -189,28 +195,50 @@ function appendLog(text) {
   }
 }
 
-function setProgress(message, percent) {
-  el('progressMessage').textContent = message;
-  const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
-  el('progressFill').style.width = `${clamped}%`;
+function setProgress(message, percent = null, isError = false) {
+  const text = el('progressMessage');
+  text.textContent = message;
+  text.title = message;
+  el('launchStatusDot').className = 'status-dot ' +
+    (isError ? 'is-offline' : percent === null ? 'is-online' : 'is-checking');
+  const value = Math.max(0, Math.min(100, Math.round(percent || 0)));
+  const track = el('progressTrack');
+  track.classList.toggle('hidden', percent === null);
+  track.setAttribute('aria-valuenow', value);
+  el('progressPercent').textContent = percent === null ? '' : value + '%';
+  el('progressFill').style.transform = `scaleX(${value / 100})`;
 }
 
-function setBusy(busy) {
-  state.isBusy = busy;
+// Installation, mod sync and launch each report their own progress range.
+function showStageProgress({ stage, message, percent }) {
+  if (!state.operation) return;
+  const sync = state.operation === 'sync';
+  let total = percent;
+  if (stage === 'fabric') total = percent * .1;
+  else if (stage === 'mods') total = 10 + percent / 60 * (sync ? 88 : 25);
+  else if (!sync) total = 35 + percent * .65;
+  setProgress(message, total);
+}
+
+function setOperation(operation) {
+  state.operation = operation;
   updateLaunchControls();
 }
 
 function updateLaunchControls() {
-  const launchBtn = el('btnLaunchGame');
-  const killBtn = el('btnKillGame');
-  if (state.isGameRunning) {
-    launchBtn.disabled = true;
-    launchBtn.textContent = 'Запущено';
-    killBtn.classList.remove('hidden');
-  } else {
-    launchBtn.disabled = state.isBusy;
-    launchBtn.textContent = state.isBusy ? 'Подготовка...' : 'Играть';
-    killBtn.classList.add('hidden');
+  const running = state.isGameRunning;
+  const busy = Boolean(state.operation);
+  const launch = el('btnLaunchGame');
+  const sync = el('btnSyncModpack');
+  launch.disabled = sync.disabled = running || busy || state.savingMods;
+  el('btnKillGame').classList.toggle('hidden', !running);
+  el('launchLabel').textContent = running ? 'Запущено' : busy ? 'Подготовка…' : 'Играть';
+  launch.setAttribute('aria-busy', busy);
+  launch.querySelector('use').setAttribute('href', running ? '#ico-check' : busy ? '#ico-refresh' : '#ico-play');
+  sync.setAttribute('aria-busy', state.operation === 'sync');
+  el('btnSaveSettings').disabled = busy || state.savingMods;
+  for (const chk of document.querySelectorAll('.mod-toggle-item input')) {
+    chk.disabled = chk.dataset.required === 'true' || busy || state.savingMods;
   }
 }
 
@@ -223,9 +251,13 @@ const TAB_TITLES = {
 };
 
 function switchTab(tabName) {
+  closeAllDropdowns();
   state.activeTab = tabName;
   document.querySelectorAll('.nav-item').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.tab === tabName);
+    const current = btn.dataset.tab === tabName;
+    btn.classList.toggle('active', current);
+    if (current) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
   });
   document.querySelectorAll('.tab-panel').forEach((panel) => {
     panel.classList.toggle('active', panel.id === `tab-${tabName}`);
@@ -234,6 +266,9 @@ function switchTab(tabName) {
   if (topTitle) {
     topTitle.textContent = TAB_TITLES[tabName] || 'Aetheris';
   }
+  if (tabName === 'settings' && !state.javaInstallations) detectJava();
+  if (tabName === 'mods' && !el('modsOptList').hasChildNodes()) renderModpack();
+  syncHomeTimers();
   if (tabName === 'console' && logDirty && !logRafId) {
     logRafId = requestAnimationFrame(flushConsoleDom);
   }
@@ -241,22 +276,81 @@ function switchTab(tabName) {
 
 function getSelectedAccount() {
   const accounts = state.settings?.accounts || [];
-  return accounts.find((a) => a.id === state.settings?.selectedAccountId) || accounts[0] || null;
+  return accounts.find((a) => a.id === state.settings?.selectedAccountId) || null;
+}
+
+const AUTH_URL = 'https://wergb.ru';
+const REGISTER_URL = 'https://wergb.ru/web/registration';
+
+function showAuthError(message = '', forgetAccountId = null) {
+  const box = el('authError');
+  box.replaceChildren();
+  if (!message) {
+    box.classList.add('hidden');
+    return;
+  }
+  const text = document.createElement('span');
+  text.textContent = message;
+  box.appendChild(text);
+  if (forgetAccountId) {
+    box.appendChild(document.createTextNode(' '));
+    const btnForget = document.createElement('button');
+    btnForget.type = 'button';
+    btnForget.className = 'btn-link';
+    btnForget.textContent = 'Удалить только здесь';
+    btnForget.addEventListener('click', async () => {
+      try {
+        state.settings = await window.launcherAPI.forgetLocal(forgetAccountId);
+        showAuthError('');
+        renderAccountsList();
+        renderAccountSummary();
+        showToast('Сессия удалена с этого устройства');
+      } catch (err) {
+        showAuthError(err.message);
+        showToast(err.message, true);
+      }
+    });
+    box.appendChild(btnForget);
+  }
+  box.classList.remove('hidden');
+}
+
+function renderAvatar(avatar, username, isDrasl = false) {
+  avatar.classList.toggle('drasl', isDrasl);
+  if (isDrasl) {
+    avatar.textContent = username.charAt(0).toUpperCase();
+    return;
+  }
+  const img = document.createElement('img');
+  img.alt = '';
+  img.loading = 'lazy';
+  img.onerror = () => {
+    if (avatar.contains(img)) avatar.textContent = username.charAt(0).toUpperCase();
+  };
+  img.src = `https://mc-heads.net/avatar/${encodeURIComponent(username)}/64`;
+  avatar.replaceChildren(img);
 }
 
 function renderAccountSummary() {
   const acc = getSelectedAccount();
   const avatar = el('sidebarAvatar');
   const topName = el('topAccountName');
+  el('accountLink').textContent = acc ? 'Изменить →' : 'Добавить →';
+  if (!state.operation && !state.isGameRunning) {
+    setProgress(acc ? 'Готов к запуску' : 'Добавьте профиль для игры');
+    el('launchStatusDot').classList.toggle('is-online', Boolean(acc));
+  }
   if (acc) {
+    const isDrasl = acc.type === 'drasl';
     el('sidebarUsername').textContent = acc.username;
-    el('sidebarAccountType').textContent = 'Локальный профиль';
-    avatar.innerHTML = `<img src="https://mc-heads.net/avatar/${encodeURIComponent(acc.username)}/64" alt="" />`;
+    el('sidebarAccountType').textContent = isDrasl ? 'Aetheris · wergb.ru' : 'Локальный профиль';
+    renderAvatar(avatar, acc.username, isDrasl);
     el('summaryAccount').textContent = acc.username;
     if (topName) topName.textContent = acc.username;
   } else {
     el('sidebarUsername').textContent = 'Нет аккаунта';
     el('sidebarAccountType').textContent = 'Войти';
+    avatar.classList.remove('drasl');
     avatar.textContent = '?';
     el('summaryAccount').textContent = 'Не выбран';
     if (topName) topName.textContent = 'Войти';
@@ -276,6 +370,7 @@ function renderAccountsList() {
 
   for (const acc of accounts) {
     const isActive = acc.id === selectedId;
+    const isDrasl = acc.type === 'drasl';
     const item = document.createElement('div');
     item.className = `list-item${isActive ? ' active' : ''}`;
 
@@ -284,7 +379,7 @@ function renderAccountsList() {
 
     const avatar = document.createElement('div');
     avatar.className = 'avatar-box';
-    avatar.innerHTML = `<img src="https://mc-heads.net/avatar/${encodeURIComponent(acc.username)}/64" alt="" />`;
+    renderAvatar(avatar, acc.username, isDrasl);
 
     const info = document.createElement('div');
     const title = document.createElement('div');
@@ -293,7 +388,7 @@ function renderAccountsList() {
 
     const sub = document.createElement('div');
     sub.className = 'list-item-sub';
-    sub.textContent = 'Offline · ' + acc.uuid;
+    sub.textContent = (isDrasl ? 'Aetheris · ' : 'Offline · ') + acc.uuid;
 
     info.appendChild(title);
     info.appendChild(sub);
@@ -308,9 +403,15 @@ function renderAccountsList() {
       btnUse.className = 'btn btn-secondary btn-sm';
       btnUse.textContent = 'Выбрать';
       btnUse.addEventListener('click', async () => {
-        state.settings = await window.launcherAPI.selectAccount(acc.id);
-        renderAccountsList();
-        renderAccountSummary();
+        try {
+          state.settings = await window.launcherAPI.selectAccount(acc.id);
+          showAuthError('');
+          renderAccountsList();
+          renderAccountSummary();
+        } catch (err) {
+          showAuthError(err.message);
+          showToast(err.message, true);
+        }
       });
       actions.appendChild(btnUse);
     } else {
@@ -320,13 +421,44 @@ function renderAccountsList() {
       actions.appendChild(badge);
     }
 
+    if (isDrasl) {
+      const btnRefresh = document.createElement('button');
+      btnRefresh.className = 'btn btn-secondary btn-sm';
+      btnRefresh.textContent = 'Обновить';
+      btnRefresh.addEventListener('click', async () => {
+        btnRefresh.disabled = true;
+        try {
+          state.settings = await window.launcherAPI.refreshAccount(acc.id);
+          showAuthError('');
+          renderAccountsList();
+          renderAccountSummary();
+          showToast('Сессия Aetheris обновлена');
+        } catch (err) {
+          showAuthError(err.message, acc.id);
+          showToast(err.message, true);
+        } finally {
+          btnRefresh.disabled = false;
+        }
+      });
+      actions.appendChild(btnRefresh);
+    }
+
     const btnDel = document.createElement('button');
     btnDel.className = 'btn btn-secondary btn-sm';
-    btnDel.textContent = 'Удалить';
+    btnDel.textContent = isDrasl ? 'Выйти' : 'Удалить';
     btnDel.addEventListener('click', async () => {
-      state.settings = await window.launcherAPI.removeAccount(acc.id);
-      renderAccountsList();
-      renderAccountSummary();
+      btnDel.disabled = true;
+      try {
+        state.settings = await window.launcherAPI.removeAccount(acc.id);
+        showAuthError('');
+        renderAccountsList();
+        renderAccountSummary();
+      } catch (err) {
+        showAuthError(err.message, isDrasl ? acc.id : null);
+        showToast(err.message, true);
+      } finally {
+        btnDel.disabled = false;
+      }
     });
     actions.appendChild(btnDel);
 
@@ -336,91 +468,114 @@ function renderAccountsList() {
   }
 }
 
+function applyModFilter() {
+  const query = el('modSearch').value.trim().toLowerCase();
+  const categories = el('modCategories');
+  const cards = categories.querySelectorAll('.card');
+  let visibleCards = 0;
+  for (const card of cards) {
+    let count = 0;
+    for (const row of card.querySelectorAll('.mod-toggle-item')) {
+      const enabled = row.querySelector('input').checked;
+      const matches = state.modFilter === 'all' || enabled === (state.modFilter === 'enabled');
+      const visible = matches && row.dataset.search.includes(query);
+      row.classList.toggle('hidden', !visible);
+      if (visible) count++;
+    }
+    card.querySelector('.badge').textContent = count;
+    card.classList.toggle('hidden', count === 0);
+    if (count) visibleCards++;
+  }
+  categories.classList.toggle('hidden', visibleCards === 0);
+  categories.classList.toggle('single', visibleCards === 1);
+  el('modsEmpty').classList.toggle('hidden', visibleCards !== 0);
+  for (const btn of document.querySelectorAll('[data-filter]')) {
+    btn.setAttribute('aria-pressed', btn.dataset.filter === state.modFilter);
+  }
+}
+
+async function changeMod(slug, checkbox) {
+  const next = new Set(state.modpack.enabledSlugs);
+  if (checkbox.checked) next.add(slug);
+  else next.delete(slug);
+  state.savingMods = true;
+  updateLaunchControls();
+  try {
+    state.modpack = await window.launcherAPI.setEnabledMods([...next]);
+    renderModpack();
+  } catch (err) {
+    checkbox.checked = !checkbox.checked;
+    showToast(err.message, true);
+  } finally {
+    state.savingMods = false;
+    updateLaunchControls();
+  }
+}
+
+function createModRow(mod) {
+  const label = document.createElement('label');
+  label.className = 'mod-toggle-item';
+  label.dataset.search = [mod.name, mod.slug, mod.description].join(' ').toLowerCase();
+  label.innerHTML = `
+    <input type="checkbox" />
+    <span class="mod-toggle-body">
+      <span class="mod-toggle-head">
+        <span class="list-item-title"></span>
+        <span class="badge"></span>
+      </span>
+      <span class="list-item-sub"></span>
+    </span>`;
+  const chk = label.querySelector('input');
+  chk.dataset.required = mod.required;
+  chk.value = mod.slug;
+  chk.addEventListener('change', () => changeMod(mod.slug, chk));
+  label.querySelector('.list-item-title').textContent = mod.name;
+  label.querySelector('.list-item-sub').textContent = mod.description;
+  const badge = label.querySelector('.badge');
+  badge.classList.toggle('badge-accent', mod.required);
+  badge.textContent = mod.required ? 'База' : 'Опция';
+  el(mod.category === 'optimization' ? 'modsOptList' : 'modsQolList').appendChild(label);
+}
+
 function renderModpack() {
   const pack = state.modpack;
   if (!pack) return;
-
-  const optContainer = el('modsOptList');
-  const qolContainer = el('modsQolList');
-  const jarsContainer = el('installedJarsList');
-  if (!optContainer || !qolContainer || !jarsContainer) return;
-
-  const enabledSet = new Set(pack.enabledSlugs || []);
-  const hasTargetFabric = (state.installedVersions || []).some(
+  const enabled = new Set(pack.enabledSlugs);
+  const hasFabric = state.installedVersions.some(
     (v) => v.loader === 'fabric' && (v.inheritsFrom === pack.mcVersion || v.id.endsWith(`-${pack.mcVersion}`))
   );
+  const summary = hasFabric ? 'Fabric установлен' : 'Установка при запуске';
+  const count = pack.mods.filter(mod => mod.required || enabled.has(mod.slug)).length;
+  el('playPackStatus').textContent = `${summary} · ${count} из ${pack.mods.length} модов`;
 
-  el('playPackStatus').textContent =
-    hasTargetFabric && pack.installedJars.length > 0
-      ? `Готова (${pack.installedJars.length} модов)`
-      : `Выбрано ${enabledSet.size} модов`;
+  // The curated catalogue is fixed for this build. Create its rows only once.
+  if (!el('modsOptList').hasChildNodes()) {
+    if (state.activeTab !== 'mods') return;
+    pack.mods.forEach(createModRow);
+  }
+  for (const chk of document.querySelectorAll('.mod-toggle-item input')) {
+    chk.checked = chk.dataset.required === 'true' || enabled.has(chk.value);
+  }
+  updateLaunchControls();
+  applyModFilter();
 
   el('modsLastSynced').textContent = pack.lastSyncedAt
     ? `Обновлено: ${new Date(pack.lastSyncedAt).toLocaleString('ru-RU')}`
     : 'Не синхронизировано';
-
-  optContainer.innerHTML = '';
-  qolContainer.innerHTML = '';
-
-  for (const mod of pack.mods) {
-    const label = document.createElement('label');
-    label.className = 'mod-toggle-item';
-
-    const chk = document.createElement('input');
-    chk.type = 'checkbox';
-    chk.checked = mod.required || enabledSet.has(mod.slug);
-    chk.disabled = Boolean(mod.required);
-    chk.addEventListener('change', async () => {
-      const nextSet = new Set(state.modpack.enabledSlugs || []);
-      if (chk.checked) nextSet.add(mod.slug);
-      else nextSet.delete(mod.slug);
-      state.modpack = await window.launcherAPI.setEnabledMods(Array.from(nextSet));
-      renderModpack();
-    });
-
-    const body = document.createElement('div');
-    body.className = 'mod-toggle-body';
-
-    const head = document.createElement('div');
-    head.className = 'mod-toggle-head';
-
-    const title = document.createElement('span');
-    title.className = 'list-item-title';
-    title.textContent = mod.name;
-
-    const badge = document.createElement('span');
-    badge.className = `badge${mod.required ? ' badge-accent' : ''}`;
-    badge.textContent = mod.required ? 'База' : 'Опция';
-
-    head.appendChild(title);
-    head.appendChild(badge);
-
-    const desc = document.createElement('div');
-    desc.className = 'list-item-sub';
-    desc.textContent = mod.description;
-
-    body.appendChild(head);
-    body.appendChild(desc);
-    label.appendChild(chk);
-    label.appendChild(body);
-
-    if (mod.category === 'optimization') {
-      optContainer.appendChild(label);
-    } else {
-      qolContainer.appendChild(label);
-    }
+  const jars = el('installedJarsList');
+  const files = pack.installedJars;
+  const key = JSON.stringify(files);
+  if (jars.dataset.files === key) return;
+  jars.dataset.files = key;
+  jars.replaceChildren();
+  if (!files.length) {
+    jars.innerHTML = '<div class="muted small">Папка mods пуста. Моды скачаются при запуске игры или по кнопке «Обновить».</div>';
   }
-
-  jarsContainer.innerHTML = '';
-  if (!pack.installedJars || pack.installedJars.length === 0) {
-    jarsContainer.innerHTML = '<div class="muted small">Папка mods пуста — скачается при запуске или по кнопке «Обновить».</div>';
-  } else {
-    for (const jar of pack.installedJars) {
-      const chip = document.createElement('span');
-      chip.className = 'jar-chip';
-      chip.textContent = jar;
-      jarsContainer.appendChild(chip);
-    }
+  for (const name of files) {
+    const chip = document.createElement('span');
+    chip.className = 'jar-chip';
+    chip.textContent = name;
+    jars.appendChild(chip);
   }
 }
 
@@ -444,8 +599,6 @@ function renderSettingsForm() {
   el('winWidthInput').value = String(s.windowWidth || 854);
   el('winHeightInput').value = String(s.windowHeight || 480);
   el('chkHideOnStart').checked = Boolean(s.closeLauncherOnStart);
-  const themeDd = dropdownRegistry.get('themeSelect');
-  if (themeDd) themeDd.setValue(normalizeTheme(s.theme));
 
   applyTheme(s.theme);
   applySnow(Boolean(s.snowEnabled));
@@ -459,13 +612,31 @@ function renderJavaSelect() {
   const dd = dropdownRegistry.get('javaDetectedSelect');
   if (!dd) return;
   const opts = [{ value: '', label: 'Автовыбор' }];
-  for (const j of state.javaInstallations) {
+  for (const j of state.javaInstallations || []) {
     opts.push({ value: j.path, label: `Java ${j.major} — ${j.path}` });
   }
   dd.setOptions(opts);
-  dd.setValue(state.settings?.javaPath || '');
+  dd.setValue(el('javaPathInput').value.trim());
 }
 
+async function detectJava(manual = false) {
+  const button = el('btnDetectJava');
+  if (button.disabled) return;
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  try {
+    state.javaInstallations = await window.launcherAPI.detectJava();
+    renderJavaSelect();
+    if (manual) showToast(`Найдено Java: ${state.javaInstallations.length}`);
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    button.disabled = false;
+    button.setAttribute('aria-busy', 'false');
+  }
+}
+
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const snowController = {
   rafId: null,
   flakes: [],
@@ -518,6 +689,7 @@ const snowController = {
 
     ctx.clearRect(0, 0, w, h);
 
+    ctx.fillStyle = isLight ? '#64748b' : '#fff';
     for (const f of this.flakes) {
       f.phase += 0.025;
       f.y += f.vy;
@@ -530,16 +702,14 @@ const snowController = {
       if (f.x > w + 6) f.x = -6;
       if (f.x < -6) f.x = w + 6;
 
-      ctx.beginPath();
-      ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
-      ctx.fillStyle = isLight
-        ? `rgba(100, 116, 139, ${f.alpha * 0.45})`
-        : `rgba(255, 255, 255, ${f.alpha * 0.72})`;
-      ctx.fill();
+      ctx.globalAlpha = f.alpha * (isLight ? .45 : .72);
+      const size = Math.round(f.r * 1.6);
+      ctx.fillRect(Math.round(f.x), Math.round(f.y), size, size);
     }
   },
 
   start() {
+    if (this.running) return;
     const canvas = el('snowCanvas');
     if (!canvas) return;
     canvas.classList.remove('hidden');
@@ -551,14 +721,13 @@ const snowController = {
     }
     this.resizeCanvas();
     if (this.flakes.length === 0) this.initFlakes();
-    if (!this.running) {
-      this.running = true;
-      this.lastFrameAt = 0;
-      this.tick();
-    }
+    this.running = true;
+    this.lastFrameAt = 0;
+    this.tick();
   },
 
-  stop(releaseMemory = false) {
+  stop() {
+    if (!this.running) return;
     this.running = false;
     if (this.rafId) {
       cancelAnimationFrame(this.rafId);
@@ -566,23 +735,17 @@ const snowController = {
     }
     const canvas = el('snowCanvas');
     if (canvas) {
-      if (releaseMemory) {
-        this.releaseCanvasBuffer();
-      } else if (canvas.width > 0 && canvas.height > 0) {
-        const ctx = canvas.getContext('2d');
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-      }
+      this.releaseCanvasBuffer();
       canvas.classList.add('hidden');
     }
   },
 };
 
 function syncSnowRuntime() {
-  const shouldRun = Boolean(state.snowEnabled) && state.windowActive && !document.hidden && !state.isGameRunning;
-  if (shouldRun) {
+  if (state.snowEnabled && state.windowActive && !document.hidden && !state.isGameRunning && !reducedMotion.matches) {
     snowController.start();
   } else {
-    snowController.stop(true);
+    snowController.stop();
   }
 }
 
@@ -607,10 +770,6 @@ function applyTheme(theme) {
 
   const themeDd = dropdownRegistry.get('themeSelect');
   if (themeDd) themeDd.setValue(normalized);
-
-  if (window.launcherAPI?.setWindowTheme) {
-    window.launcherAPI.setWindowTheme(normalized).catch(() => {});
-  }
 }
 
 function renderServerSection() {
@@ -623,7 +782,9 @@ function renderServerSection() {
 
   dot.classList.remove('is-online', 'is-offline', 'is-checking');
 
-  if (state.serverStatus.checking) {
+  el('btnPingServer').disabled = state.serverStatus.checking;
+  el('btnPingServer').setAttribute('aria-busy', state.serverStatus.checking);
+  if (state.serverStatus.checking && !state.serverStatus.data) {
     dot.classList.add('is-checking');
     statusText.textContent = 'Проверка...';
     return;
@@ -654,7 +815,7 @@ function formatCountdownParts(nowMs = Date.now()) {
   if (!Number.isFinite(diff) || diff <= 0) {
     return { launched: true, days: '00', hours: '00', minutes: '00', seconds: '00' };
   }
-  const totalSec = Math.floor(diff / 1000);
+  const totalSec = Math.ceil(diff / 1000);
   const days = Math.floor(totalSec / 86400);
   const hours = Math.floor((totalSec % 86400) / 3600);
   const minutes = Math.floor((totalSec % 3600) / 60);
@@ -670,54 +831,65 @@ function formatCountdownParts(nowMs = Date.now()) {
 }
 
 function updateCountdownUI(nowMs = Date.now()) {
-  const grid = el('countdownGrid');
-  const live = el('countdownLive');
-  const label = el('countdownLabel');
-  const cdDays = el('cdDays');
-  const cdHours = el('cdHours');
-  const cdMinutes = el('cdMinutes');
-  const cdSeconds = el('cdSeconds');
-  if (!grid || !live || !cdDays || !cdHours || !cdMinutes || !cdSeconds) return;
-
   const parts = formatCountdownParts(nowMs);
+  const grid = el('countdownGrid');
+  if (grid.classList.contains('hidden') !== parts.launched) {
+    grid.classList.toggle('hidden', parts.launched);
+    el('countdownLive').classList.toggle('hidden', !parts.launched);
+    el('countdownLabel').textContent = parts.launched ? 'Открытие сервера' : 'До запуска сервера';
+  }
   if (parts.launched) {
-    grid.classList.add('hidden');
-    live.classList.remove('hidden');
-    if (label) label.textContent = 'Открытие сервера';
-    if (countdownTimerId) {
-      clearInterval(countdownTimerId);
-      countdownTimerId = null;
-    }
     return;
   }
-
-  grid.classList.remove('hidden');
-  live.classList.add('hidden');
-  if (label) label.textContent = 'До запуска сервера';
-  cdDays.textContent = parts.days;
-  cdHours.textContent = parts.hours;
-  cdMinutes.textContent = parts.minutes;
-  cdSeconds.textContent = parts.seconds;
+  for (const [id, value] of [
+    ['cdDays', parts.days], ['cdHours', parts.hours],
+    ['cdMinutes', parts.minutes], ['cdSeconds', parts.seconds],
+  ]) {
+    const digit = el(id);
+    if (digit.textContent === value) continue;
+    digit.textContent = value;
+    if (!reducedMotion.matches && digit.animate) {
+      digit.animate([{ opacity: .4, transform: 'translateY(-3px)' }, { opacity: 1, transform: 'none' }], 160);
+    }
+  }
+  countdownTimerId = setTimeout(updateCountdownUI, 1000 - nowMs % 1000);
 }
 
-function startCountdownTimer() {
-  updateCountdownUI();
-  if (countdownTimerId) clearInterval(countdownTimerId);
-  if (Date.now() < SERVER_LAUNCH_AT_MS) {
-    countdownTimerId = setInterval(() => updateCountdownUI(), 1000);
-  }
+const SERVER_REFRESH_MS = 30000;
+let pingTimerId = null;
+let lastPingAt = 0;
+
+function homeIsActive() {
+  return state.settings && state.activeTab === 'play' && state.windowActive && !document.hidden;
+}
+
+function schedulePing() {
+  clearTimeout(pingTimerId);
+  if (!homeIsActive() || state.isGameRunning || state.serverStatus.checking) return;
+  const delay = Math.max(0, lastPingAt + SERVER_REFRESH_MS - Date.now());
+  pingTimerId = setTimeout(refreshServerStatus, delay);
+}
+
+function syncHomeTimers() {
+  clearTimeout(countdownTimerId);
+  if (homeIsActive()) updateCountdownUI();
+  schedulePing();
 }
 
 async function refreshServerStatus() {
-  state.serverStatus = { checking: true, data: state.serverStatus.data };
+  if (state.serverStatus.checking) return;
+  state.serverStatus.checking = true;
   renderServerSection();
   try {
-    const res = await window.launcherAPI.pingServer(state.serverIp);
-    state.serverStatus = { checking: false, data: res };
+    state.serverStatus.data = await window.launcherAPI.pingServer(state.serverIp);
   } catch (err) {
-    state.serverStatus = { checking: false, data: { online: false, error: err.message } };
+    state.serverStatus.data = { online: false, error: err.message };
+  } finally {
+    state.serverStatus.checking = false;
+    lastPingAt = Date.now();
+    renderServerSection();
+    schedulePing();
   }
-  renderServerSection();
 }
 
 function applySnow(enabled) {
@@ -729,8 +901,11 @@ function applySnow(enabled) {
 
   const quickSnow = el('btnQuickSnow');
   const topSnow = el('btnTopSnow');
-  if (quickSnow) quickSnow.classList.toggle('active', active);
-  if (topSnow) topSnow.classList.toggle('active', active);
+  for (const button of [quickSnow, topSnow]) {
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', active);
+    button.title = reducedMotion.matches ? 'Анимации отключены в системе' : 'Включить или выключить снег';
+  }
 
   const quickSnowLabel = el('quickSnowLabel');
   if (quickSnowLabel) quickSnowLabel.textContent = active ? 'Снег: вкл' : 'Снег';
@@ -771,23 +946,61 @@ async function toggleSidebar() {
   state.settings = await window.launcherAPI.updateSettings({ sidebarCollapsed: nextCollapsed });
 }
 
-async function startGameLaunch() {
-  if (state.isBusy || state.isGameRunning) return;
+async function refreshInstallation() {
   try {
-    setBusy(true);
-    clearLogs();
-    await window.launcherAPI.launchGame({ serverIp: state.serverIp });
-    state.isGameRunning = true;
-    updateLaunchControls();
-    syncSnowRuntime();
-    state.installedVersions = await window.launcherAPI.listInstalledVersions();
-    state.modpack = await window.launcherAPI.getModpackStatus();
+    const { installedVersions, modpack } = await window.launcherAPI.getState();
+    state.installedVersions = installedVersions;
+    state.modpack = modpack;
     renderModpack();
   } catch (err) {
-    setProgress(`Ошибка: ${err.message}`, 0);
+    showToast(`Не удалось обновить сведения о сборке. ${err.message}`, true);
+  }
+}
+
+let gameExits = 0;
+
+async function startGameLaunch() {
+  if (state.operation || state.isGameRunning || state.savingMods) return;
+  if (!getSelectedAccount()) {
+    switchTab('accounts');
+    el('offlineUsernameInput').focus();
+    return;
+  }
+  setOperation('launch');
+  const exitsBeforeLaunch = gameExits;
+  setProgress('Подготовка Minecraft…', 0);
+  clearLogs();
+  try {
+    await window.launcherAPI.launchGame({ serverIp: state.serverIp });
+    if (gameExits !== exitsBeforeLaunch) return; // Fast exit already handled by SSE.
+    state.isGameRunning = true;
+    updateLaunchControls();
+    setProgress('Minecraft 26.3 запущен');
+    syncSnowRuntime();
+    syncHomeTimers();
+    await refreshInstallation();
+  } catch (err) {
+    setProgress(`Ошибка: ${err.message}`, null, true);
     showToast(err.message, true);
   } finally {
-    setBusy(false);
+    setOperation('');
+  }
+}
+
+async function copyWithFeedback(text, message, button) {
+  try {
+    await copyText(text);
+    showToast(message);
+    if (button) {
+      button.classList.add('copied');
+      button.querySelector('use').setAttribute('href', '#ico-check');
+      setTimeout(() => {
+        button.classList.remove('copied');
+        button.querySelector('use').setAttribute('href', '#ico-copy');
+      }, 1500);
+    }
+  } catch {
+    showToast('Не удалось скопировать в буфер обмена', true);
   }
 }
 
@@ -803,31 +1016,83 @@ function bindEvents() {
   el('btnCollapseSidebar').addEventListener('click', toggleSidebar);
   el('btnToggleSidebar').addEventListener('click', toggleSidebar);
 
-  el('btnOpenGameDir').addEventListener('click', () => window.launcherAPI.openGameDir());
-  el('btnOpenModsFromVersions').addEventListener('click', () => window.launcherAPI.openModsDir());
+  for (const [id, open] of [
+    ['btnOpenGameDir', window.launcherAPI.openGameDir],
+    ['btnGameFolder', window.launcherAPI.openGameDir],
+    ['btnScreenshots', window.launcherAPI.openScreenshotsDir],
+    ['btnOpenModsFromVersions', window.launcherAPI.openModsDir],
+  ]) {
+    el(id).addEventListener('click', () => open().catch(err => showToast(err.message, true)));
+  }
+
+  el('modSearch').addEventListener('input', applyModFilter);
+  for (const btn of document.querySelectorAll('[data-filter]')) {
+    btn.addEventListener('click', () => {
+      state.modFilter = btn.dataset.filter;
+      applyModFilter();
+    });
+  }
+  el('btnClearModFilter').addEventListener('click', () => {
+    el('modSearch').value = '';
+    state.modFilter = 'all';
+    applyModFilter();
+    el('modSearch').focus();
+  });
 
   el('btnSyncModpack').addEventListener('click', async () => {
     try {
-      setBusy(true);
+      setOperation('sync');
+      setProgress('Проверка сборки…', 0);
       const res = await window.launcherAPI.syncModpack(true);
       state.installedVersions = res.installedVersions;
       state.modpack = res.modpack;
       renderModpack();
-      showToast(`Сборка обновлена (${res.modpack.installedJars.length} модов)`);
+      setProgress('Сборка обновлена');
+      showToast(`Обновлено файлов сборки: ${res.modpack.syncedFileCount}`);
     } catch (err) {
-      setProgress(`Ошибка: ${err.message}`, 0);
+      setProgress(`Ошибка: ${err.message}`, null, true);
       showToast(err.message, true);
     } finally {
-      setBusy(false);
+      setOperation('');
     }
   });
 
   // Accounts
+  el('btnCabinet').addEventListener('click', () => {
+    window.launcherAPI.openExternal(AUTH_URL).catch((err) => showToast(err.message, true));
+  });
+  el('btnRegister').addEventListener('click', () => {
+    window.launcherAPI.openExternal(REGISTER_URL).catch((err) => showToast(err.message, true));
+  });
+  el('draslForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const login = el('draslLogin').value.trim();
+    const password = el('draslPassword').value;
+    el('draslPassword').value = '';
+    const btn = el('btnLoginDrasl');
+    btn.disabled = true;
+    showAuthError('');
+    try {
+      state.settings = await window.launcherAPI.loginDrasl(login, password);
+      el('draslLogin').value = '';
+      renderAccountsList();
+      renderAccountSummary();
+      const acc = getSelectedAccount();
+      showToast(`Вы вошли как ${acc ? acc.username : login}`);
+    } catch (err) {
+      showAuthError(err.message);
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   const handleOfflineAdd = async () => {
     const nick = el('offlineUsernameInput').value.trim();
     try {
       state.settings = await window.launcherAPI.loginOffline(nick);
       el('offlineUsernameInput').value = '';
+      showAuthError('');
       renderAccountsList();
       renderAccountSummary();
       showToast(`Аккаунт ${nick} добавлен`);
@@ -870,15 +1135,19 @@ function bindEvents() {
   document.addEventListener('click', () => closeAllDropdowns());
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') closeAllDropdowns();
+    if ((e.ctrlKey || e.metaKey) && e.code === 'KeyF' && state.activeTab === 'mods') {
+      e.preventDefault();
+      el('modSearch').focus();
+      el('modSearch').select();
+    }
   });
 
   el('chkSnowEnabled').addEventListener('change', async (e) => {
     await setSnowEnabled(e.target.checked);
   });
 
-  el('btnCopyServerIp').addEventListener('click', async () => {
-    await copyText(state.serverIp);
-    showToast(`IP ${state.serverIp} скопирован`);
+  el('btnCopyServerIp').addEventListener('click', e => {
+    copyWithFeedback(state.serverIp, `IP ${state.serverIp} скопирован`, e.currentTarget);
   });
 
   el('btnPingServer').addEventListener('click', refreshServerStatus);
@@ -902,11 +1171,7 @@ function bindEvents() {
     }
   });
 
-  el('btnDetectJava').addEventListener('click', async () => {
-    state.javaInstallations = await window.launcherAPI.detectJava();
-    renderJavaSelect();
-    showToast(`Найдено Java: ${state.javaInstallations.length}`);
-  });
+  el('btnDetectJava').addEventListener('click', () => detectJava(true));
 
   el('btnBrowseJava').addEventListener('click', async () => {
     const p = await window.launcherAPI.selectJava();
@@ -931,20 +1196,22 @@ function bindEvents() {
       theme: normalizeTheme(dropdownRegistry.get('themeSelect')?.getValue()),
       snowEnabled: el('chkSnowEnabled').checked,
     };
-    state.settings = await window.launcherAPI.updateSettings(payload);
-    state.installedVersions = await window.launcherAPI.listInstalledVersions();
-    state.modpack = await window.launcherAPI.getModpackStatus();
-    renderSettingsForm();
-    renderModpack();
-    showToast('Настройки сохранены');
+    const previousDir = state.settings.gameDir;
+    try {
+      state.settings = await window.launcherAPI.updateSettings(payload);
+      renderSettingsForm();
+      if (previousDir !== state.settings.gameDir) await refreshInstallation();
+      showToast('Настройки сохранены');
+    } catch (err) {
+      showToast(err.message, true);
+    }
   });
 
   // Console
   el('btnClearLogs').addEventListener('click', clearLogs);
   el('btnCopyLogs').addEventListener('click', async () => {
     const full = logLines.length > 0 ? logLines.join('\n') : el('consoleOutput').textContent;
-    await copyText(full);
-    showToast('Логи скопированы');
+    await copyWithFeedback(full, 'Логи скопированы');
   });
 
   // Launch & Kill
@@ -954,35 +1221,37 @@ function bindEvents() {
     await window.launcherAPI.killGame();
   });
 
-  window.launcherAPI.onProgress(({ message, percent }) => {
-    setProgress(message, percent);
-  });
+  window.launcherAPI.onProgress(showStageProgress);
+
   window.launcherAPI.onLog((text) => {
     appendLog(text);
   });
   window.launcherAPI.onExit(({ code, errorMessage }) => {
+    gameExits++;
     state.isGameRunning = false;
     updateLaunchControls();
     syncSnowRuntime();
+    syncHomeTimers();
     if (errorMessage) {
-      setProgress(`Ошибка: ${errorMessage}`, 0);
+      setProgress(`Ошибка: ${errorMessage}`, null, true);
       showToast(errorMessage, true);
     } else if (code !== 0) {
-      setProgress(`Игра завершилась (код ${code})`, 0);
+      setProgress(`Игра завершилась (код ${code})`, null, true);
       showToast(`Minecraft завершился с кодом ${code}`, true);
     } else {
-      setProgress('Игра завершена', 0);
+      setProgress('Игра завершена');
     }
   });
-  window.launcherAPI.onWindowActive((active) => {
+  function setWindowActive(active) {
     state.windowActive = Boolean(active);
     syncSnowRuntime();
-    if (state.windowActive) updateCountdownUI();
-  });
-  document.addEventListener('visibilitychange', () => {
-    syncSnowRuntime();
-    if (!document.hidden) updateCountdownUI();
-  });
+    syncHomeTimers();
+  }
+  reducedMotion.addEventListener('change', () => applySnow(state.snowEnabled));
+  window.launcherAPI.onWindowActive(setWindowActive);
+  window.addEventListener('focus', () => setWindowActive(true));
+  window.addEventListener('blur', () => setWindowActive(false));
+  document.addEventListener('visibilitychange', () => setWindowActive(!document.hidden && document.hasFocus()));
 }
 
 function dismissSplash(splash) {
@@ -995,7 +1264,6 @@ function dismissSplash(splash) {
 async function init() {
   const splash = el('splashScreen');
   const splashBar = el('splashBar');
-  const startedAt = Date.now();
   if (splashBar) splashBar.style.width = '35%';
 
   bindEvents();
@@ -1008,22 +1276,22 @@ async function init() {
   state.systemRamMb = initial.systemRamMb;
   state.installedVersions = initial.installedVersions;
   state.modpack = initial.modpack;
-  state.javaInstallations = initial.javaInstallations;
   state.isGameRunning = initial.isGameRunning;
 
   renderAccountSummary();
   renderAccountsList();
   renderModpack();
   renderSettingsForm();
-  updateLaunchControls();
-  refreshServerStatus();
-  startCountdownTimer();
+  if (state.isGameRunning) setProgress('Minecraft 26.3 запущен');
+  syncHomeTimers();
 
   if (splashBar) splashBar.style.width = '100%';
-
-  const elapsed = Date.now() - startedAt;
-  const remaining = Math.max(0, 600 - elapsed);
-  setTimeout(() => dismissSplash(splash), remaining);
+  dismissSplash(splash);
 }
 
-init();
+init().catch(err => {
+  dismissSplash(el('splashScreen'));
+  el('btnLaunchGame').disabled = true;
+  setProgress(`Ошибка загрузки: ${err.message}`, null, true);
+  showToast(err.message, true);
+});

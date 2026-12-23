@@ -4,3 +4,5 @@ out/
 .DS_Store
 *.log
 .minecraft-data/
+__pycache__/
+*.pyc

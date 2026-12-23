@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"archive/zip"
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,7 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
+	"aetheris-launcher/internal/auth"
 	"aetheris-launcher/internal/downloader"
 	"aetheris-launcher/internal/java"
 	"aetheris-launcher/internal/modpack"
@@ -483,11 +486,52 @@ func parseCustomJvmArgs(raw string) []string {
 	return out
 }
 
+type assetObject struct {
+	Hash string `json:"hash"`
+}
+
+func appendAssetDownloads(tasks []downloader.DownloadTask, assetsDir string, objects map[string]assetObject) []downloader.DownloadTask {
+	// Multiple resource names can refer to the same content-addressed file.
+	seen := make(map[string]bool, len(objects))
+	for name, obj := range objects {
+		hash := obj.Hash
+		if len(hash) < 2 || seen[hash] {
+			continue
+		}
+		seen[hash] = true
+		tasks = append(tasks, downloader.DownloadTask{
+			URL:      "https://resources.download.minecraft.net/" + hash[:2] + "/" + hash,
+			DestPath: filepath.Join(assetsDir, "objects", hash[:2], hash),
+			SHA1:     hash,
+			Label:    name,
+		})
+	}
+	return tasks
+}
+
+// Cached files can complete thousands of times per second. Keep the final update
+// even if the whole batch completes within one display interval.
+func downloadProgress(emit func(string, string, int)) func(downloader.BatchProgress) {
+	var last time.Time
+	return func(bp downloader.BatchProgress) {
+		if bp.Completed < bp.Total && time.Since(last) < 100*time.Millisecond {
+			return
+		}
+		last = time.Now()
+		pct := 85
+		if bp.Total > 0 {
+			pct = 15 + (bp.Completed*70)/bp.Total
+		}
+		emit("download", fmt.Sprintf("Файлы (%d/%d) · %s", bp.Completed, bp.Total, bp.Label), pct)
+	}
+}
+
 // PrepareAndLaunch downloads assets/libraries, extracts natives, and starts Minecraft.
 func PrepareAndLaunch(
 	ctx context.Context,
 	versionID string,
 	account store.Account,
+	accessToken string,
 	settings store.Config,
 	serverIP string,
 	onProgress func(modpack.Progress),
@@ -495,6 +539,18 @@ func PrepareAndLaunch(
 	onExit func(code int, errMsg string),
 ) (*RunningGame, error) {
 	gameDir := settings.GameDir
+	userType := "legacy"
+	switch account.Type {
+	case "offline":
+		accessToken = "0"
+	case "drasl":
+		if accessToken == "" {
+			return nil, auth.ErrExpired
+		}
+		userType = "mojang"
+	default:
+		return nil, fmt.Errorf("неизвестный тип профиля")
+	}
 	if err := os.MkdirAll(gameDir, 0o755); err != nil {
 		return nil, err
 	}
@@ -511,8 +567,8 @@ func PrepareAndLaunch(
 		return nil, err
 	}
 
-	requiredJava := 17
-	if profile.JavaVersion != nil && profile.JavaVersion.MajorVersion > 0 {
+	requiredJava := 25
+	if profile.JavaVersion != nil && profile.JavaVersion.MajorVersion > requiredJava {
 		requiredJava = profile.JavaVersion.MajorVersion
 	}
 	javaInfo, err := java.ResolveJavaForVersion(settings.JavaPath, requiredJava)
@@ -570,35 +626,16 @@ func PrepareAndLaunch(
 			return nil, err
 		}
 		var idxData struct {
-			Objects map[string]struct {
-				Hash string `json:"hash"`
-			} `json:"objects"`
+			Objects map[string]assetObject `json:"objects"`
 		}
 		if err := json.Unmarshal(indexBytes, &idxData); err != nil {
 			return nil, err
 		}
-		for assetName, obj := range idxData.Objects {
-			if len(obj.Hash) < 2 {
-				continue
-			}
-			prefix := obj.Hash[:2]
-			downloads = append(downloads, downloader.DownloadTask{
-				URL:      fmt.Sprintf("https://resources.download.minecraft.net/%s/%s", prefix, obj.Hash),
-				DestPath: filepath.Join(assetsDir, "objects", prefix, obj.Hash),
-				SHA1:     obj.Hash,
-				Label:    assetName,
-			})
-		}
+		downloads = appendAssetDownloads(downloads, assetsDir, idxData.Objects)
 	}
 
 	emitProgress("download", fmt.Sprintf("Проверка и загрузка файлов (0 / %d)...", len(downloads)), 15)
-	if err := downloader.DownloadBatch(ctx, downloads, 6, func(bp downloader.BatchProgress) {
-		pct := 85
-		if bp.Total > 0 {
-			pct = 15 + (bp.Completed*70)/bp.Total
-		}
-		emitProgress("download", fmt.Sprintf("Загрузка (%d/%d): %s", bp.Completed, bp.Total, bp.Label), pct)
-	}); err != nil {
+	if err := downloader.DownloadBatch(ctx, downloads, 6, downloadProgress(emitProgress)); err != nil {
 		return nil, err
 	}
 
@@ -622,34 +659,32 @@ func PrepareAndLaunch(
 	if winH <= 0 {
 		winH = 480
 	}
-	userType := "legacy"
-	accessToken := "0"
 	versionType := profile.Type
 	if versionType == "" {
 		versionType = "release"
 	}
 
 	vars := map[string]string{
-		"auth_player_name":    account.Username,
-		"version_name":        versionID,
-		"game_directory":      gameDir,
-		"assets_root":         assetsDir,
-		"assets_index_name":   assetIndexID,
-		"auth_uuid":           strings.ReplaceAll(account.UUID, "-", ""),
-		"auth_access_token":   accessToken,
-		"clientid":            "aetheris-launcher",
-		"auth_xuid":           "0",
-		"user_type":           userType,
-		"version_type":        versionType,
-		"user_properties":     "{}",
-		"natives_directory":   nativesDir,
-		"launcher_name":       "Aetheris",
-		"launcher_version":    "1.0.0",
-		"classpath":           classpath,
-		"classpath_separator": string(os.PathListSeparator),
-		"library_directory":   filepath.Join(gameDir, "libraries"),
-		"resolution_width":    strconv.Itoa(winW),
-		"resolution_height":   strconv.Itoa(winH),
+		"auth_player_name":     account.Username,
+		"version_name":         versionID,
+		"game_directory":       gameDir,
+		"assets_root":          assetsDir,
+		"assets_index_name":    assetIndexID,
+		"auth_uuid":            strings.ReplaceAll(account.UUID, "-", ""),
+		"auth_access_token":    accessToken,
+		"clientid":             "aetheris-launcher",
+		"auth_xuid":            "0",
+		"user_type":            userType,
+		"version_type":         versionType,
+		"user_properties":      "{}",
+		"natives_directory":    nativesDir,
+		"launcher_name":        "Aetheris",
+		"launcher_version":     "1.0.0",
+		"classpath":            classpath,
+		"classpath_separator":  string(os.PathListSeparator),
+		"library_directory":    filepath.Join(gameDir, "libraries"),
+		"resolution_width":     strconv.Itoa(winW),
+		"resolution_height":    strconv.Itoa(winH),
 		"quickPlayMultiplayer": serverAddr,
 	}
 
@@ -707,6 +742,18 @@ func PrepareAndLaunch(
 	customJvm := parseCustomJvmArgs(settings.JvmArgs)
 
 	var finalArgs []string
+	if account.Type == "drasl" {
+		emitProgress("agent", "Проверка authlib-injector…", 95)
+		agent, err := auth.EnsureInjector(ctx, gameDir)
+		if err != nil {
+			return nil, err
+		}
+		finalArgs = append(finalArgs, "-Dauthlibinjector.noLogFile=true", "-javaagent:"+agent+"="+auth.DraslURL)
+		if onLog != nil {
+			log := onLog
+			onLog = func(line string) { log(strings.ReplaceAll(line, accessToken, "[скрыто]")) }
+		}
+	}
 	finalArgs = append(finalArgs, fmt.Sprintf("-Xms%dM", ramMin), fmt.Sprintf("-Xmx%dM", ramMax))
 	finalArgs = append(finalArgs, customJvm...)
 	finalArgs = append(finalArgs, jvmArgs...)
@@ -749,11 +796,12 @@ func spawnMinecraft(javaBin string, args []string, gameDir string, onLog func(st
 	var wg sync.WaitGroup
 	pipeReader := func(r io.Reader) {
 		defer wg.Done()
-		buf := make([]byte, 4096)
+		// Redact whole lines before forwarding them, even if a token spans reads.
+		reader := bufio.NewReader(r)
 		for {
-			n, err := r.Read(buf)
-			if n > 0 && onLog != nil {
-				onLog(string(buf[:n]))
+			line, err := reader.ReadString('\n')
+			if line != "" && onLog != nil {
+				onLog(line)
 			}
 			if err != nil {
 				return

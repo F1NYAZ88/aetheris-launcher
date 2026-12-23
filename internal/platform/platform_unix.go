@@ -45,11 +45,15 @@ func UnprotectSecret(stored string) string {
 
 // OpenPath opens a folder with the OS default file manager.
 func OpenPath(target string) error {
+	return openTarget(filepath.Clean(target))
+}
+
+func openTarget(target string) error {
 	bin := "xdg-open"
 	if runtime.GOOS == "darwin" {
 		bin = "open"
 	}
-	return exec.Command(bin, filepath.Clean(target)).Start()
+	return exec.Command(bin, target).Start()
 }
 
 // OpenExternal opens an HTTP/HTTPS URL in the default browser.
@@ -57,7 +61,7 @@ func OpenExternal(rawURL string) error {
 	if !strings.HasPrefix(rawURL, "https://") && !strings.HasPrefix(rawURL, "http://") {
 		return nil
 	}
-	return OpenPath(rawURL)
+	return openTarget(rawURL)
 }
 
 // SelectFolderDialog opens zenity or kdialog folder picker on Linux.

@@ -8,8 +8,37 @@ import (
 	"slices"
 	"testing"
 
+	"aetheris-launcher/internal/downloader"
 	"aetheris-launcher/internal/platform"
 )
+
+func TestAssetDownloadsDeduplicateByHash(t *testing.T) {
+	tasks := appendAssetDownloads(nil, "assets", map[string]assetObject{
+		"first": {Hash: "abcdef"}, "alias": {Hash: "abcdef"},
+		"other": {Hash: "ab1234"}, "empty": {},
+	})
+	if len(tasks) != 2 || tasks[0].SHA1 == tasks[1].SHA1 {
+		t.Fatalf("expected one task per distinct object, got %+v", tasks)
+	}
+	for _, task := range tasks {
+		if task.DestPath != filepath.Join("assets", "objects", "ab", task.SHA1) {
+			t.Fatalf("unexpected resource path %s", task.DestPath)
+		}
+	}
+}
+
+func TestDownloadProgressKeepsFinalUpdate(t *testing.T) {
+	var updates []int
+	report := downloadProgress(func(_, _ string, percent int) {
+		updates = append(updates, percent)
+	})
+	for i := 1; i <= 5000; i++ {
+		report(downloader.BatchProgress{Completed: i, Total: 5000})
+	}
+	if len(updates) < 2 || len(updates) >= 5000 || updates[len(updates)-1] != 85 {
+		t.Fatalf("expected throttled updates ending at 85%%, got %v", updates)
+	}
+}
 
 func TestIsRuleAllowedAndMavenPath(t *testing.T) {
 	curOS := platform.MojangOSName()

@@ -1,0 +1,15 @@
+[Unit]
+Description=Aetheris Drasl snapshot
+
+[Service]
+Type=oneshot
+User=drasl
+Group=drasl
+UMask=0077
+ExecStart=/usr/bin/python3 /opt/aetheris-auth/bin/backup.py
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups/aetheris-drasl /var/lib/drasl
