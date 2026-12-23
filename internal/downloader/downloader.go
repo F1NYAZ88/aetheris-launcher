@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"aetheris-launcher/internal/buildinfo"
 )
 
 // Client is the shared HTTP client for artifact and metadata downloads.
@@ -79,7 +81,7 @@ func DownloadFile(ctx context.Context, url, destPath, expectedSHA1 string) (skip
 	if err != nil {
 		return false, err
 	}
-	req.Header.Set("User-Agent", "AetherisLauncher/1.0.0")
+	req.Header.Set("User-Agent", buildinfo.UserAgent)
 
 	resp, err := Client.Do(req)
 	if err != nil {

@@ -9,8 +9,8 @@ const state = {
   operation: '',
   savingMods: false,
   modFilter: 'all',
-  snowEnabled: false,
-  windowActive: !document.hidden,
+  snowMode: 'off',
+  windowActive: !document.hidden && document.hasFocus(),
   activeTab: 'play',
   serverStatus: { checking: false, data: null },
 };
@@ -114,6 +114,20 @@ function createDropdown(containerId, { options = [], value = '', onChange = null
 
 const MAX_LOG_LINES = 450;
 let logLines = [];
+let logFilter = 'all';
+function logLevel(line, previous = 'INFO') {
+  if (/\[Launcher(?:\s+\w+)?\]/i.test(line)) return 'Launcher';
+  const match = line.match(/(?:\[|\/)(INFO|WARN|ERROR|FATAL)\]/i);
+  if (!match) return previous;
+  const level = match[1].toUpperCase();
+  return level === 'FATAL' ? 'ERROR' : level;
+}
+
+function visibleLogs() {
+  return logLines.filter(row => logFilter === 'all' || row.level === logFilter)
+    .map(row => row.text).join('\n');
+}
+
 let logDirty = false;
 let logRafId = null;
 
@@ -159,7 +173,7 @@ function flushConsoleDom() {
   if (!logDirty) return;
   const out = el('consoleOutput');
   if (!out) return;
-  out.textContent = logLines.join('\n');
+  out.textContent = visibleLogs();
   out.scrollTop = out.scrollHeight;
   logDirty = false;
 }
@@ -178,13 +192,13 @@ function clearLogs() {
 function appendLog(text) {
   if (!text) return;
   const chunks = String(text).replace(/\r\n/g, '\n').split('\n');
-  if (logLines.length > 0 && chunks.length > 0) {
-    logLines[logLines.length - 1] += chunks[0];
-    for (let i = 1; i < chunks.length; i++) {
-      logLines.push(chunks[i]);
-    }
-  } else {
-    logLines.push(...chunks);
+  // The final line may continue in the next SSE chunk.
+  const tail = logLines.pop();
+  if (tail) chunks[0] = tail.text + chunks[0];
+  let level = tail?.level || 'INFO';
+  for (const line of chunks) {
+    level = logLevel(line, level);
+    logLines.push({ text: line, level });
   }
   if (logLines.length > MAX_LOG_LINES) {
     logLines = logLines.slice(-MAX_LOG_LINES);
@@ -231,6 +245,9 @@ function updateLaunchControls() {
   const launch = el('btnLaunchGame');
   const sync = el('btnSyncModpack');
   launch.disabled = sync.disabled = running || busy || state.savingMods;
+  el('btnRestartGame').classList.toggle('hidden', !running);
+  el('btnRestartGame').disabled = busy || state.savingMods;
+  el('btnKillGame').disabled = busy;
   el('btnKillGame').classList.toggle('hidden', !running);
   el('launchLabel').textContent = running ? 'Запущено' : busy ? 'Подготовка…' : 'Играть';
   launch.setAttribute('aria-busy', busy);
@@ -279,6 +296,28 @@ function getSelectedAccount() {
   return accounts.find((a) => a.id === state.settings?.selectedAccountId) || null;
 }
 
+const COMMUNITY_LINKS = {
+  telegram: 'https://t.me/+R5j9l55GPOBlYjRi',
+  discord: 'https://discord.gg/sNdvu8meKJ',
+  rules: '',
+  map: '',
+};
+
+function renderCommunity() {
+  const labels = { telegram: 'Telegram', discord: 'Discord', rules: 'Правила', map: 'Карта' };
+  const nav = el('communityLinks');
+  nav.replaceChildren();
+  for (const [key, url] of Object.entries(COMMUNITY_LINKS)) {
+    if (!url.trim()) continue;
+    const link = document.createElement('button');
+    link.className = 'btn-link';
+    link.textContent = labels[key];
+    link.addEventListener('click', () => window.launcherAPI.openExternal(url).catch(err => showToast(err.message, true)));
+    nav.appendChild(link);
+  }
+  nav.classList.toggle('hidden', !nav.childElementCount);
+}
+
 const AUTH_URL = 'https://wergb.ru';
 const REGISTER_URL = 'https://wergb.ru/web/registration';
 
@@ -315,20 +354,24 @@ function showAuthError(message = '', forgetAccountId = null) {
   box.classList.remove('hidden');
 }
 
-function renderAvatar(avatar, username, isDrasl = false) {
+async function renderAvatar(avatar, account, force = false) {
+  const { id, username, type } = account;
+  const isDrasl = type === 'drasl';
   avatar.classList.toggle('drasl', isDrasl);
-  if (isDrasl) {
-    avatar.textContent = username.charAt(0).toUpperCase();
-    return;
-  }
+  avatar.dataset.account = id;
+  avatar.textContent = username.charAt(0).toUpperCase();
+  const src = isDrasl
+    ? await window.launcherAPI.skinHead(id, force).catch(() => '')
+    : 'https://mc-heads.net/avatar/' + encodeURIComponent(username) + '/64';
+  if (!src || avatar.dataset.account !== id) return false;
   const img = document.createElement('img');
   img.alt = '';
-  img.loading = 'lazy';
   img.onerror = () => {
     if (avatar.contains(img)) avatar.textContent = username.charAt(0).toUpperCase();
   };
-  img.src = `https://mc-heads.net/avatar/${encodeURIComponent(username)}/64`;
+  img.src = src;
   avatar.replaceChildren(img);
+  return true;
 }
 
 function renderAccountSummary() {
@@ -344,13 +387,14 @@ function renderAccountSummary() {
     const isDrasl = acc.type === 'drasl';
     el('sidebarUsername').textContent = acc.username;
     el('sidebarAccountType').textContent = isDrasl ? 'Aetheris · wergb.ru' : 'Локальный профиль';
-    renderAvatar(avatar, acc.username, isDrasl);
+    renderAvatar(avatar, acc);
     el('summaryAccount').textContent = acc.username;
     if (topName) topName.textContent = acc.username;
   } else {
     el('sidebarUsername').textContent = 'Нет аккаунта';
     el('sidebarAccountType').textContent = 'Войти';
     avatar.classList.remove('drasl');
+    delete avatar.dataset.account;
     avatar.textContent = '?';
     el('summaryAccount').textContent = 'Не выбран';
     if (topName) topName.textContent = 'Войти';
@@ -379,7 +423,7 @@ function renderAccountsList() {
 
     const avatar = document.createElement('div');
     avatar.className = 'avatar-box';
-    renderAvatar(avatar, acc.username, isDrasl);
+    renderAvatar(avatar, acc);
 
     const info = document.createElement('div');
     const title = document.createElement('div');
@@ -422,9 +466,20 @@ function renderAccountsList() {
     }
 
     if (isDrasl) {
+      const skin = document.createElement('button');
+      skin.className = 'btn btn-secondary btn-sm skin-refresh';
+      skin.textContent = 'Обновить скин';
+      skin.addEventListener('click', async () => {
+        skin.disabled = true;
+        const loaded = await renderAvatar(avatar, acc, true);
+        if (getSelectedAccount()?.id === acc.id) renderAvatar(el('sidebarAvatar'), acc);
+        showToast(loaded ? 'Превью обновлено' : 'Скин пока недоступен');
+        skin.disabled = false;
+      });
+      actions.appendChild(skin);
       const btnRefresh = document.createElement('button');
       btnRefresh.className = 'btn btn-secondary btn-sm';
-      btnRefresh.textContent = 'Обновить';
+      btnRefresh.textContent = 'Обновить сессию';
       btnRefresh.addEventListener('click', async () => {
         btnRefresh.disabled = true;
         try {
@@ -598,10 +653,10 @@ function renderSettingsForm() {
   el('gameDirInput').value = s.gameDir || '';
   el('winWidthInput').value = String(s.windowWidth || 854);
   el('winHeightInput').value = String(s.windowHeight || 480);
-  el('chkHideOnStart').checked = Boolean(s.closeLauncherOnStart);
+  dropdownRegistry.get('afterLaunchSelect').setValue(s.afterLaunchAction || 'stay');
 
   applyTheme(s.theme);
-  applySnow(Boolean(s.snowEnabled));
+  applySnow(s.snowMode || (s.snowEnabled ? 'light' : 'off'));
   applySidebarCollapsed(Boolean(s.sidebarCollapsed));
   renderServerSection();
   updateLaunchControls();
@@ -661,13 +716,14 @@ const snowController = {
   initFlakes() {
     const w = window.innerWidth || 1080;
     const h = window.innerHeight || 700;
-    const count = 36;
+    const storm = state.snowMode === 'blizzard';
+    const count = storm ? 114 : 36;
     this.flakes = Array.from({ length: count }, () => ({
       x: Math.random() * w,
       y: Math.random() * h,
       r: 1.4 + Math.random() * 2.2,
-      vy: 0.75 + Math.random() * 1.3,
-      vx: (Math.random() - 0.5) * 0.45,
+      vy: (0.75 + Math.random() * 1.3) * (storm ? 1.85 : 1),
+      vx: storm ? 1.6 + Math.random() * 1.7 : (Math.random() - 0.5) * 0.45,
       phase: Math.random() * Math.PI * 2,
       alpha: 0.35 + Math.random() * 0.45,
     }));
@@ -742,7 +798,7 @@ const snowController = {
 };
 
 function syncSnowRuntime() {
-  if (state.snowEnabled && state.windowActive && !document.hidden && !state.isGameRunning && !reducedMotion.matches) {
+  if (state.snowMode !== 'off' && state.windowActive && !document.hidden && !state.isGameRunning && !reducedMotion.matches) {
     snowController.start();
   } else {
     snowController.stop();
@@ -791,6 +847,10 @@ function renderServerSection() {
   }
 
   const info = state.serverStatus.data;
+  const sample = info?.online ? info.playersSample || [] : [];
+  el('playerNames').textContent = sample.join(' · ');
+  el('playersSample').classList.toggle('hidden', !sample.length);
+  if (!sample.length) el('playersSample').open = false;
   if (!info) {
     dot.classList.add('is-checking');
     statusText.textContent = 'Не проверен';
@@ -870,7 +930,19 @@ function schedulePing() {
   pingTimerId = setTimeout(refreshServerStatus, delay);
 }
 
+let landscapeTimer;
+function updateLandscape() {
+  const now = new Date();
+  const hour = now.getHours();
+  const phase = hour < 6 || hour >= 21 ? 'night' :
+    hour < 10 ? 'morning' : hour < 17 ? 'day' : 'sunset';
+  el('landscape').dataset.time = phase;
+  landscapeTimer = setTimeout(updateLandscape, 60000 - now.getSeconds() * 1000 - now.getMilliseconds());
+}
+
 function syncHomeTimers() {
+  clearTimeout(landscapeTimer);
+  if (homeIsActive()) updateLandscape();
   clearTimeout(countdownTimerId);
   if (homeIsActive()) updateCountdownUI();
   schedulePing();
@@ -892,35 +964,33 @@ async function refreshServerStatus() {
   }
 }
 
-function applySnow(enabled) {
-  const active = Boolean(enabled);
-  state.snowEnabled = active;
-  if (state.settings) {
-    state.settings.snowEnabled = active;
+const snowLabels = { off: 'Выключен', light: 'Лёгкий', blizzard: 'Метель' };
+
+function applySnow(mode) {
+  if (state.snowMode !== mode) {
+    snowController.stop();
+    snowController.flakes = [];
+    state.snowMode = mode;
   }
-
-  const quickSnow = el('btnQuickSnow');
-  const topSnow = el('btnTopSnow');
-  for (const button of [quickSnow, topSnow]) {
-    button.classList.toggle('active', active);
-    button.setAttribute('aria-pressed', active);
-    button.title = reducedMotion.matches ? 'Анимации отключены в системе' : 'Включить или выключить снег';
+  dropdownRegistry.get('snowSelect').setValue(mode);
+  for (const button of [el('btnQuickSnow'), el('btnTopSnow')]) {
+    button.classList.toggle('active', mode !== 'off');
+    button.setAttribute('aria-pressed', mode !== 'off');
+    button.title = reducedMotion.matches ? 'Анимации отключены в системе' : 'Снег · ' + snowLabels[mode];
+    button.setAttribute('aria-label', button.title);
   }
-
-  const quickSnowLabel = el('quickSnowLabel');
-  if (quickSnowLabel) quickSnowLabel.textContent = active ? 'Снег: вкл' : 'Снег';
-
-  const chk = el('chkSnowEnabled');
-  if (chk) chk.checked = active;
-
+  el('quickSnowLabel').textContent = mode === 'off' ? 'Снег' : snowLabels[mode];
   syncSnowRuntime();
 }
 
-async function setSnowEnabled(nextSnow) {
-  const active = Boolean(nextSnow);
-  applySnow(active);
-  state.settings = await window.launcherAPI.updateSettings({ snowEnabled: active });
-  applySnow(state.settings.snowEnabled);
+async function setSnowMode(mode) {
+  applySnow(mode);
+  try {
+    state.settings = await window.launcherAPI.updateSettings({ snowMode: mode });
+  } catch (err) {
+    applySnow(state.settings.snowMode);
+    showToast(err.message, true);
+  }
 }
 
 function applySidebarCollapsed(collapsed) {
@@ -937,7 +1007,8 @@ async function toggleTheme() {
 }
 
 async function toggleSnow() {
-  await setSnowEnabled(!state.snowEnabled);
+  const modes = Object.keys(snowLabels);
+  await setSnowMode(modes[(modes.indexOf(state.snowMode) + 1) % modes.length]);
 }
 
 async function toggleSidebar() {
@@ -959,8 +1030,8 @@ async function refreshInstallation() {
 
 let gameExits = 0;
 
-async function startGameLaunch() {
-  if (state.operation || state.isGameRunning || state.savingMods) return;
+async function startGameLaunch(restart = false) {
+  if (state.operation || Boolean(state.isGameRunning) !== restart || state.savingMods) return;
   if (!getSelectedAccount()) {
     switchTab('accounts');
     el('offlineUsernameInput').focus();
@@ -971,7 +1042,8 @@ async function startGameLaunch() {
   setProgress('Подготовка Minecraft…', 0);
   clearLogs();
   try {
-    await window.launcherAPI.launchGame({ serverIp: state.serverIp });
+    const run = restart ? window.launcherAPI.restartGame : window.launcherAPI.launchGame;
+    await run({ serverIp: state.serverIp });
     if (gameExits !== exitsBeforeLaunch) return; // Fast exit already handled by SSE.
     state.isGameRunning = true;
     updateLaunchControls();
@@ -980,6 +1052,11 @@ async function startGameLaunch() {
     syncHomeTimers();
     await refreshInstallation();
   } catch (err) {
+    if (restart) {
+      state.isGameRunning = (await window.launcherAPI.getState()).isGameRunning;
+      syncSnowRuntime();
+      syncHomeTimers();
+    }
     setProgress(`Ошибка: ${err.message}`, null, true);
     showToast(err.message, true);
   } finally {
@@ -1111,6 +1188,15 @@ function bindEvents() {
   el('btnQuickSnow').addEventListener('click', toggleSnow);
   el('btnTopSnow').addEventListener('click', toggleSnow);
 
+  createDropdown('afterLaunchSelect', {
+    options: [
+      { value: 'stay', label: 'Оставить открытым' },
+      { value: 'minimize', label: 'Свернуть' },
+      { value: 'tray', label: 'Убрать в трей' },
+      { value: 'close', label: 'Закрыть лаунчер' },
+    ],
+  });
+
   createDropdown('themeSelect', {
     options: [
       { value: 'dark', label: 'Тёмная' },
@@ -1142,8 +1228,9 @@ function bindEvents() {
     }
   });
 
-  el('chkSnowEnabled').addEventListener('change', async (e) => {
-    await setSnowEnabled(e.target.checked);
+  createDropdown('snowSelect', {
+    options: Object.entries(snowLabels).map(([value, label]) => ({ value, label })),
+    onChange: setSnowMode,
   });
 
   el('btnCopyServerIp').addEventListener('click', e => {
@@ -1192,9 +1279,9 @@ function bindEvents() {
       gameDir: el('gameDirInput').value.trim(),
       windowWidth: Number(el('winWidthInput').value) || 854,
       windowHeight: Number(el('winHeightInput').value) || 480,
-      closeLauncherOnStart: el('chkHideOnStart').checked,
+      afterLaunchAction: dropdownRegistry.get('afterLaunchSelect').getValue(),
       theme: normalizeTheme(dropdownRegistry.get('themeSelect')?.getValue()),
-      snowEnabled: el('chkSnowEnabled').checked,
+      snowMode: state.snowMode,
     };
     const previousDir = state.settings.gameDir;
     try {
@@ -1208,19 +1295,31 @@ function bindEvents() {
   });
 
   // Console
+  const filters = el('logFilters').querySelectorAll('button');
+  for (const button of filters) {
+    button.addEventListener('click', () => {
+      logFilter = button.dataset.level;
+      for (const option of filters) option.setAttribute('aria-pressed', option === button);
+      logDirty = true;
+      if (!logRafId) logRafId = requestAnimationFrame(flushConsoleDom);
+    });
+  }
   el('btnClearLogs').addEventListener('click', clearLogs);
   el('btnCopyLogs').addEventListener('click', async () => {
-    const full = logLines.length > 0 ? logLines.join('\n') : el('consoleOutput').textContent;
+    const full = visibleLogs();
+    if (!full) return showToast('Нет строк для копирования');
     await copyWithFeedback(full, 'Логи скопированы');
   });
 
   // Launch & Kill
-  el('btnLaunchGame').addEventListener('click', startGameLaunch);
+  el('btnLaunchGame').addEventListener('click', () => startGameLaunch());
+  el('btnRestartGame').addEventListener('click', () => startGameLaunch(true));
 
   el('btnKillGame').addEventListener('click', async () => {
     await window.launcherAPI.killGame();
   });
 
+  window.launcherAPI.onPlay(() => startGameLaunch());
   window.launcherAPI.onProgress(showStageProgress);
 
   window.launcherAPI.onLog((text) => {
@@ -1247,7 +1346,7 @@ function bindEvents() {
     syncSnowRuntime();
     syncHomeTimers();
   }
-  reducedMotion.addEventListener('change', () => applySnow(state.snowEnabled));
+  reducedMotion.addEventListener('change', () => applySnow(state.snowMode));
   window.launcherAPI.onWindowActive(setWindowActive);
   window.addEventListener('focus', () => setWindowActive(true));
   window.addEventListener('blur', () => setWindowActive(false));
@@ -1261,18 +1360,40 @@ function dismissSplash(splash) {
   setTimeout(() => splash.remove(), 220);
 }
 
+async function checkUpdate() {
+  const version = await window.launcherAPI.checkUpdate();
+  if (!version) return;
+  const label = el('updateLabel');
+  const button = el('btnUpdate');
+  label.textContent = 'Доступна версия ' + version;
+  el('updateBanner').classList.remove('hidden');
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    button.textContent = 'Загрузка…';
+    try {
+      await window.launcherAPI.installUpdate(version);
+      label.textContent = 'Перезапустите лаунчер для обновления';
+      button.classList.add('hidden');
+    } catch (err) {
+      button.disabled = false;
+      button.textContent = 'Обновить';
+      showToast(err.message, true);
+    }
+  });
+}
+
 async function init() {
   const splash = el('splashScreen');
   const splashBar = el('splashBar');
   if (splashBar) splashBar.style.width = '35%';
 
   bindEvents();
+  renderCommunity();
   const initial = await window.launcherAPI.getState();
   if (splashBar) splashBar.style.width = '75%';
 
   state.settings = initial.settings;
   state.serverIp = initial.serverIp || state.serverIp;
-  state.snowEnabled = Boolean(initial.settings?.snowEnabled);
   state.systemRamMb = initial.systemRamMb;
   state.installedVersions = initial.installedVersions;
   state.modpack = initial.modpack;
@@ -1287,6 +1408,7 @@ async function init() {
 
   if (splashBar) splashBar.style.width = '100%';
   dismissSplash(splash);
+  checkUpdate().catch(() => {});
 }
 
 init().catch(err => {

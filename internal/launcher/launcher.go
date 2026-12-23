@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"aetheris-launcher/internal/auth"
+	"aetheris-launcher/internal/buildinfo"
 	"aetheris-launcher/internal/downloader"
 	"aetheris-launcher/internal/java"
 	"aetheris-launcher/internal/modpack"
@@ -87,8 +88,20 @@ type VersionProfile struct {
 
 // RunningGame wraps the active Minecraft child process.
 type RunningGame struct {
-	mu  sync.Mutex
-	cmd *exec.Cmd
+	mu   sync.Mutex
+	cmd  *exec.Cmd
+	done chan struct{}
+}
+
+// Stop lets Minecraft save the world. A timeout never starts a second JVM.
+func (r *RunningGame) Stop(ctx context.Context) error {
+	requestStop(r.cmd.Process)
+	select {
+	case <-r.done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("Minecraft ещё не завершился. Закройте игру и повторите запуск")
+	}
 }
 
 // Kill terminates the running Minecraft process immediately.
@@ -679,7 +692,7 @@ func PrepareAndLaunch(
 		"user_properties":      "{}",
 		"natives_directory":    nativesDir,
 		"launcher_name":        "Aetheris",
-		"launcher_version":     "1.0.0",
+		"launcher_version":     buildinfo.Version,
 		"classpath":            classpath,
 		"classpath_separator":  string(os.PathListSeparator),
 		"library_directory":    filepath.Join(gameDir, "libraries"),
@@ -750,8 +763,7 @@ func PrepareAndLaunch(
 		}
 		finalArgs = append(finalArgs, "-Dauthlibinjector.noLogFile=true", "-javaagent:"+agent+"="+auth.DraslURL)
 		if onLog != nil {
-			log := onLog
-			onLog = func(line string) { log(strings.ReplaceAll(line, accessToken, "[скрыто]")) }
+			onLog = redactToken(onLog, accessToken)
 		}
 	}
 	finalArgs = append(finalArgs, fmt.Sprintf("-Xms%dM", ramMin), fmt.Sprintf("-Xmx%dM", ramMax))
@@ -768,7 +780,17 @@ func PrepareAndLaunch(
 		}
 	}
 
+	if err := ensureCommunityServer(gameDir); err != nil {
+		return nil, fmt.Errorf("список серверов: %w", err)
+	}
+	if settings.AfterLaunchAction == "close" {
+		onLog = nil
+	}
 	return spawnMinecraft(javaInfo.Path, finalArgs, gameDir, onLog, onExit)
+}
+
+func redactToken(log func(string), token string) func(string) {
+	return func(line string) { log(strings.ReplaceAll(line, token, "[скрыто]")) }
 }
 
 func spawnMinecraft(javaBin string, args []string, gameDir string, onLog func(string), onExit func(int, string)) (*RunningGame, error) {
@@ -776,15 +798,19 @@ func spawnMinecraft(javaBin string, args []string, gameDir string, onLog func(st
 	cmd.Dir = gameDir
 	platform.HideProcessWindow(cmd)
 
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
+	var stdout, stderr io.ReadCloser
+	var err error
+	if onLog != nil {
+		stdout, err = cmd.StdoutPipe()
+		if err != nil {
+			return nil, err
+		}
+		stderr, err = cmd.StderrPipe()
+		if err != nil {
+			stdout.Close()
+			return nil, err
+		}
 	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-
 	if err := cmd.Start(); err != nil {
 		if onLog != nil {
 			onLog(fmt.Sprintf("[Launcher ERROR] %v\n", err))
@@ -792,7 +818,7 @@ func spawnMinecraft(javaBin string, args []string, gameDir string, onLog func(st
 		return nil, err
 	}
 
-	rg := &RunningGame{cmd: cmd}
+	rg := &RunningGame{cmd: cmd, done: make(chan struct{})}
 	var wg sync.WaitGroup
 	pipeReader := func(r io.Reader) {
 		defer wg.Done()
@@ -808,11 +834,14 @@ func spawnMinecraft(javaBin string, args []string, gameDir string, onLog func(st
 			}
 		}
 	}
-	wg.Add(2)
-	go pipeReader(stdout)
-	go pipeReader(stderr)
+	if onLog != nil {
+		wg.Add(2)
+		go pipeReader(stdout)
+		go pipeReader(stderr)
+	}
 
 	go func() {
+		defer close(rg.done)
 		wg.Wait()
 		waitErr := cmd.Wait()
 		code := 0

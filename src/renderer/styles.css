@@ -543,6 +543,7 @@ button:focus-visible, input:focus-visible {
   --sky: #20365f;
   --cloud: #304b77;
   --moon: #fff6cf;
+  --reflection: #ffcf83;
   --far: #385789;
   --rock: #304a77;
   --rock-lit: #4a71aa;
@@ -569,10 +570,11 @@ button:focus-visible, input:focus-visible {
   color: #fff;
 }
 
-:root[data-theme="light"] .home-brand {
+.home-brand[data-time="day"] {
   --sky: #b7dffc;
   --cloud: #e6f5ff;
-  --moon: #fffae3;
+  --sun: #fffae3;
+  --reflection: #fff5cf;
   --far: #97c5eb;
   --rock: #6b95c1;
   --rock-lit: #88b8de;
@@ -588,7 +590,51 @@ button:focus-visible, input:focus-visible {
   color: #163458;
 }
 
-:root[data-theme="light"] .stars {
+.home-brand[data-time="morning"] {
+  --sky: #ffcfae;
+  --cloud: #ffe6d8;
+  --sun: #fff3cc;
+  --far: #bda5b3;
+  --rock: #78769b;
+  --rock-lit: #ab9dc5;
+  --forest: #555d83;
+  --pine: #273853;
+  --pine-lit: #49688a;
+  --snow: #fff4ec;
+  --frost: #c8c0da;
+  --water: #889fbe;
+  --ice: #d7d2e0;
+  --reflection: #ffe2aa;
+  --bank: #454865;
+  --smoke: #fff4ee;
+  color: #382842;
+}
+
+.home-brand[data-time="sunset"] {
+  --sky: #fa9b78;
+  --cloud: #ffbc92;
+  --sun: #ffdf97;
+  --far: #b96678;
+  --rock: #764e73;
+  --rock-lit: #b9788b;
+  --forest: #553b61;
+  --pine: #292440;
+  --pine-lit: #524369;
+  --snow: #ffe4d5;
+  --frost: #cb99b0;
+  --water: #885d85;
+  --ice: #ee9b94;
+  --reflection: #ffca86;
+  --bank: #382b50;
+  --smoke: #ffd1ab;
+  color: #301f36;
+}
+
+[data-time="morning"] .sun { transform: translate(-54px, 11px); }
+[data-time="sunset"] .sun { transform: translate(44px, 16px); }
+[data-time="night"] .sun,
+.home-brand:not([data-time="night"]) .moon,
+.home-brand:not([data-time="night"]) .stars {
   display: none;
 }
 
@@ -1601,3 +1647,20 @@ input[type="range"] {
   .mod-search { min-width: 220px; }
   .btn-play { min-width: 120px; }
 }
+
+#playersSample { padding: 8px 16px; font-size: 13px; color: var(--text-muted); }
+#playersSample summary { color: var(--accent-text); cursor: pointer; }
+#playerNames { margin-top: 6px; line-height: 1.6; overflow-wrap: anywhere; }
+#afterLaunchSelect { width: 225px; }
+#afterLaunchSelect .apple-select-menu { top: auto; bottom: calc(100% + 6px); }
+#updateBanner, #btnRestartGame { display: flex; align-items: center; gap: 7px; }
+#updateBanner { margin-left: 14px; background: var(--accent-soft); padding: 6px 10px; border-radius: 12px; font-size: 12px; }
+@media (max-width: 1030px) {
+  #btnRestartGame span, #updateBanner:not(.hidden) + .folder-actions span { display: none; }
+}
+
+#logFilters { align-self: flex-start; }
+#communityLinks { display: flex; flex-wrap: wrap; gap: 6px 16px; justify-content: center; padding: 2px 0 6px; }
+#communityLinks button { font-size: 13px; font-weight: 500; }
+#accountsList .avatar-box { width: 40px; height: 40px; }
+#accountsList .skin-refresh { color: var(--accent-text); }

@@ -45,11 +45,11 @@
   ```
 - Кросс-сборка портативного `.exe` для Windows (из Linux, без CGO):
   ```bash
-  GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w -H windowsgui" -o dist/Aetheris-1.0.0-portable.exe ./cmd/aetheris
+  GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w -H windowsgui" -o dist/Aetheris-1.0.1-portable.exe ./cmd/aetheris
   ```
 - Пересборка Windows-ресурсов иконки/манифеста (`cmd/aetheris/rsrc_windows_amd64.syso`):
   ```bash
-  go-winres simply --arch amd64 --out cmd/aetheris/rsrc --icon build/icon.ico --manifest gui --product-version 1.0.0.0 --file-version 1.0.0.0 --product-name Aetheris --file-description "Aetheris Minecraft Launcher" --original-filename Aetheris.exe
+  go-winres simply --arch amd64 --out cmd/aetheris/rsrc --icon build/icon.ico --manifest gui --product-version 1.0.1.0 --file-version 1.0.1.0 --product-name Aetheris --file-description "Aetheris Minecraft Launcher" --original-filename Aetheris.exe
   ```
 
 После правок в Go-коде или во встроенном фронтенде (`src/renderer/`) пересобирай оба бинарника в `dist/`.

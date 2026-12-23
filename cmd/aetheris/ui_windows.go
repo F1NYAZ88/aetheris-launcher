@@ -52,6 +52,24 @@ func buildPlatformHooks(_ **app.App) app.PlatformHooks {
 				})
 			}
 		},
+		AfterLaunch: func(action string) {
+			mainWinMu.Lock()
+			w := mainWin
+			mainWinMu.Unlock()
+			if w != nil && action != "stay" {
+				w.Dispatch(func() {
+					if action == "close" {
+						w.Terminate()
+						return
+					}
+					if action == "tray" {
+						hideToTray(uintptr(w.Window()))
+						return
+					}
+					showWindow.Call(uintptr(w.Window()), 6)
+				})
+			}
+		},
 		SetWindowVisible: func(visible bool) {
 			mainWinMu.Lock()
 			w := mainWin
@@ -65,7 +83,7 @@ func buildPlatformHooks(_ **app.App) app.PlatformHooks {
 	}
 }
 
-func runUI(_ *app.App, cfgStore *store.Store, baseURL string) {
+func runUI(ctrl *app.App, cfgStore *store.Store, baseURL string) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -101,6 +119,8 @@ func runUI(_ *app.App, cfgStore *store.Store, baseURL string) {
 		w.Destroy()
 	}()
 
+	cleanup := installTray(w, ctrl)
+	defer cleanup()
 	w.SetSize(880, 580, webview2.HintMin)
 	isDark := cfgStore.GetPublicSettings().Theme != "light"
 	platform.ApplyWindowTheme(uintptr(w.Window()), isDark)

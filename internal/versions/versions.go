@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"aetheris-launcher/internal/buildinfo"
 	"aetheris-launcher/internal/downloader"
 	"aetheris-launcher/internal/modpack"
 )
@@ -62,7 +63,7 @@ func fetchJSON(ctx context.Context, rawURL string, dst any) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "AetherisLauncher/1.0.0")
+	req.Header.Set("User-Agent", buildinfo.UserAgent)
 	resp, err := downloader.Client.Do(req)
 	if err != nil {
 		return err

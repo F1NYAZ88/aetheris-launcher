@@ -172,9 +172,41 @@ func TestBusyInstallationRejectsConcurrentWrites(t *testing.T) {
 	a := &App{}
 	a.prepareMu.Lock()
 	defer a.prepareMu.Unlock()
-	for _, method := range []string{"game:launch", "modpack:sync"} {
+	for _, method := range []string{"game:launch", "game:restart", "update:install", "modpack:sync"} {
 		if _, err := a.dispatchRPC(t.Context(), method, nil); err == nil {
 			t.Fatalf("%s allowed during another installation", method)
+		}
+	}
+}
+
+func TestPrivateSessionExcludedFromRPC(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	s, err := store.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := NewApp(s, PlatformHooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc := store.Account{ID: "drasl:1", Type: "drasl", Username: "Alex", Session: "private-test-value"}
+	if _, err = s.SaveAccount(acc, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"app:getState", "settings:update", "auth:selectAccount"} {
+		raw := json.RawMessage("null")
+		if method == "auth:selectAccount" {
+			raw, _ = json.Marshal(acc.ID)
+		}
+		res, err := a.dispatchRPC(t.Context(), method, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(res)
+		if err != nil || bytes.Contains(b, []byte(acc.Session)) || bytes.Contains(b, []byte(`"session"`)) {
+			t.Fatal(method, "private session returned")
 		}
 	}
 }

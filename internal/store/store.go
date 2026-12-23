@@ -10,7 +10,7 @@ import (
 	"aetheris-launcher/internal/platform"
 )
 
-// Account holds user credentials for an offline player profile.
+// Account holds a private Offline or Drasl profile.
 type Account struct {
 	ID       string `json:"id"`
 	Type     string `json:"type"`
@@ -36,6 +36,7 @@ type Config struct {
 	JvmArgs              string    `json:"jvmArgs"`
 	WindowWidth          int       `json:"windowWidth"`
 	WindowHeight         int       `json:"windowHeight"`
+	AfterLaunchAction    string    `json:"afterLaunchAction"`
 	CloseLauncherOnStart bool      `json:"closeLauncherOnStart"`
 	ShowSnapshots        bool      `json:"showSnapshots"`
 	SelectedVersion      string    `json:"selectedVersion"`
@@ -45,6 +46,7 @@ type Config struct {
 	ModpackRevision      string    `json:"modpackRevision"`
 	UIRevision           string    `json:"uiRevision"`
 	Theme                string    `json:"theme"`
+	SnowMode             string    `json:"snowMode"`
 	SnowEnabled          bool      `json:"snowEnabled"`
 	SidebarCollapsed     bool      `json:"sidebarCollapsed"`
 }
@@ -58,6 +60,7 @@ type PublicConfig struct {
 	JvmArgs              string          `json:"jvmArgs"`
 	WindowWidth          int             `json:"windowWidth"`
 	WindowHeight         int             `json:"windowHeight"`
+	AfterLaunchAction    string          `json:"afterLaunchAction"`
 	CloseLauncherOnStart bool            `json:"closeLauncherOnStart"`
 	ShowSnapshots        bool            `json:"showSnapshots"`
 	SelectedVersion      string          `json:"selectedVersion"`
@@ -67,6 +70,7 @@ type PublicConfig struct {
 	ModpackRevision      string          `json:"modpackRevision"`
 	UIRevision           string          `json:"uiRevision"`
 	Theme                string          `json:"theme"`
+	SnowMode             string          `json:"snowMode"`
 	SnowEnabled          bool            `json:"snowEnabled"`
 	SidebarCollapsed     bool            `json:"sidebarCollapsed"`
 }
@@ -88,6 +92,7 @@ func defaultConfig(baseDir string) Config {
 		JvmArgs:              "-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 -XX:+UnlockExperimentalVMOptions",
 		WindowWidth:          854,
 		WindowHeight:         480,
+		AfterLaunchAction:    "stay",
 		CloseLauncherOnStart: false,
 		ShowSnapshots:        false,
 		SelectedVersion:      "",
@@ -97,6 +102,7 @@ func defaultConfig(baseDir string) Config {
 		ModpackRevision:      "26.3-qol-v2",
 		UIRevision:           "aetheris-clean-v2",
 		Theme:                "dark",
+		SnowMode:             "off",
 		SnowEnabled:          false,
 		SidebarCollapsed:     false,
 	}
@@ -130,33 +136,55 @@ func (s *Store) load() {
 	}
 
 	parsed := defaults
+	parsed.SnowMode = ""
+	parsed.AfterLaunchAction = ""
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		s.cfg = defaults
 		return
 	}
 
 	dirty := false
-	offlineAccounts := make([]Account, 0, len(parsed.Accounts))
+	switch parsed.SnowMode {
+	case "off", "light", "blizzard":
+	default:
+		parsed.SnowMode = "off"
+		if parsed.SnowEnabled {
+			parsed.SnowMode = "light"
+		}
+		dirty = true
+	}
+	parsed.SnowEnabled = parsed.SnowMode != "off"
+	switch parsed.AfterLaunchAction {
+	case "stay", "minimize", "tray", "close":
+	default:
+		parsed.AfterLaunchAction = "stay"
+		if parsed.CloseLauncherOnStart {
+			parsed.AfterLaunchAction = "minimize"
+		}
+		dirty = true
+	}
+	parsed.CloseLauncherOnStart = parsed.AfterLaunchAction != "stay"
+	supportedAccounts := make([]Account, 0, len(parsed.Accounts))
 	for _, acc := range parsed.Accounts {
 		if acc.Type == "microsoft" {
 			dirty = true
 			continue
 		}
-		offlineAccounts = append(offlineAccounts, acc)
+		supportedAccounts = append(supportedAccounts, acc)
 	}
-	if len(offlineAccounts) != len(parsed.Accounts) {
-		parsed.Accounts = offlineAccounts
+	if len(supportedAccounts) != len(parsed.Accounts) {
+		parsed.Accounts = supportedAccounts
 		if parsed.SelectedAccountId != nil {
 			stillExists := false
-			for _, acc := range offlineAccounts {
+			for _, acc := range supportedAccounts {
 				if acc.ID == *parsed.SelectedAccountId {
 					stillExists = true
 					break
 				}
 			}
 			if !stillExists {
-				if len(offlineAccounts) > 0 {
-					id := offlineAccounts[0].ID
+				if len(supportedAccounts) > 0 {
+					id := supportedAccounts[0].ID
 					parsed.SelectedAccountId = &id
 				} else {
 					parsed.SelectedAccountId = nil
@@ -250,6 +278,7 @@ func (s *Store) toPublicLocked() PublicConfig {
 		JvmArgs:              s.cfg.JvmArgs,
 		WindowWidth:          s.cfg.WindowWidth,
 		WindowHeight:         s.cfg.WindowHeight,
+		AfterLaunchAction:    s.cfg.AfterLaunchAction,
 		CloseLauncherOnStart: s.cfg.CloseLauncherOnStart,
 		ShowSnapshots:        s.cfg.ShowSnapshots,
 		SelectedVersion:      s.cfg.SelectedVersion,
@@ -259,6 +288,7 @@ func (s *Store) toPublicLocked() PublicConfig {
 		ModpackRevision:      s.cfg.ModpackRevision,
 		UIRevision:           s.cfg.UIRevision,
 		Theme:                s.cfg.Theme,
+		SnowMode:             s.cfg.SnowMode,
 		SnowEnabled:          s.cfg.SnowEnabled,
 		SidebarCollapsed:     s.cfg.SidebarCollapsed,
 	}
@@ -290,7 +320,17 @@ func (s *Store) UpdateSettings(partial map[string]any) PublicConfig {
 	if v, ok := asInt(partial["windowHeight"]); ok && v > 0 {
 		s.cfg.WindowHeight = v
 	}
-	if v, ok := partial["closeLauncherOnStart"].(bool); ok {
+	if v, ok := partial["afterLaunchAction"].(string); ok {
+		switch v {
+		case "stay", "minimize", "tray", "close":
+			s.cfg.AfterLaunchAction = v
+			s.cfg.CloseLauncherOnStart = v != "stay"
+		}
+	} else if v, ok := partial["closeLauncherOnStart"].(bool); ok {
+		s.cfg.AfterLaunchAction = "stay"
+		if v {
+			s.cfg.AfterLaunchAction = "minimize"
+		}
 		s.cfg.CloseLauncherOnStart = v
 	}
 	if v, ok := partial["showSnapshots"].(bool); ok {
@@ -324,7 +364,17 @@ func (s *Store) UpdateSettings(partial map[string]any) PublicConfig {
 			s.cfg.Theme = "dark"
 		}
 	}
-	if v, ok := partial["snowEnabled"].(bool); ok {
+	if v, ok := partial["snowMode"].(string); ok {
+		switch v {
+		case "off", "light", "blizzard":
+			s.cfg.SnowMode = v
+			s.cfg.SnowEnabled = v != "off"
+		}
+	} else if v, ok := partial["snowEnabled"].(bool); ok {
+		s.cfg.SnowMode = "off"
+		if v {
+			s.cfg.SnowMode = "light"
+		}
 		s.cfg.SnowEnabled = v
 	}
 	if v, ok := partial["sidebarCollapsed"].(bool); ok {

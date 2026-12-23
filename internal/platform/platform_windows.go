@@ -282,7 +282,7 @@ func SetWindowVisible(hwnd uintptr, visible bool) {
 	}
 	const (
 		swHide = 0
-		swShow = 5
+		swShow = 9
 	)
 	if visible {
 		_, _, _ = procShowWindow.Call(hwnd, swShow)

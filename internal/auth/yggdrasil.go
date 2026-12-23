@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"aetheris-launcher/internal/buildinfo"
 	"aetheris-launcher/internal/platform"
 	"aetheris-launcher/internal/store"
 )
@@ -59,7 +60,7 @@ func (y *Yggdrasil) post(ctx context.Context, action string, body any) (authResp
 		return result, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "AetherisLauncher/1.0.0")
+	req.Header.Set("User-Agent", buildinfo.UserAgent)
 	resp, err := y.http.Do(req)
 	if err != nil {
 		return result, errors.New("не удалось подключиться к wergb.ru по HTTPS")

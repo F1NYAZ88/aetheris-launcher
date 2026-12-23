@@ -43,7 +43,7 @@ func TestPingMinecraftServerLoopback(t *testing.T) {
 
 		payload, _ := json.Marshal(map[string]any{
 			"version": map[string]any{"name": "26.3"},
-			"players": map[string]any{"online": 5, "max": 20},
+			"players": map[string]any{"online": 5, "max": 20, "sample": []map[string]string{{"name": "§bAlex_1\n"}, {"name": "<> "}, {"name": "1234567890123456789"}}},
 		})
 		var body bytes.Buffer
 		body.Write(encodeVarInt(len(payload)))
@@ -55,6 +55,9 @@ func TestPingMinecraftServerLoopback(t *testing.T) {
 	res := PingMinecraftServer(ln.Addr().String(), 2*time.Second)
 	if !res.OK || !res.Online {
 		t.Fatalf("expected online ping, got %+v", res)
+	}
+	if len(res.PlayersSample) != 2 || res.PlayersSample[0] != "Alex_1" || res.PlayersSample[1] != "1234567890123456" {
+		t.Fatal(res.PlayersSample)
 	}
 	if res.PlayersOnline != 5 || res.PlayersMax != 20 || res.VersionName != "26.3" {
 		t.Fatalf("unexpected ping payload: %+v", res)

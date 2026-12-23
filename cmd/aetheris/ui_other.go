@@ -29,3 +29,5 @@ func runUI(_ *app.App, _ *store.Store, baseURL string) {
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	<-sigCh
 }
+
+func singleInstance(_ func()) (func(), error) { return func() {}, nil }

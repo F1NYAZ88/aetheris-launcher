@@ -4,6 +4,7 @@
 #include <gtk/gtk.h>
 #include <webkit2/webkit2.h>
 #include <stdlib.h>
+#include <dlfcn.h>
 #include <string.h>
 
 extern void goOnLinuxDialogResult(int req_id, const char *path);
@@ -11,7 +12,7 @@ extern void goOnLinuxWindowActive(int active);
 
 static GtkWidget *g_main_win = NULL;
 static WebKitWebView *g_main_web = NULL;
-static gboolean g_ui_running = FALSE;
+static gint g_ui_running = FALSE;
 
 static void apply_webkit_bg(WebKitWebView *wv, gboolean is_dark) {
 	if (!wv) return;
@@ -51,13 +52,99 @@ static gboolean on_focus_out(GtkWidget *w, GdkEventFocus *e, gpointer data) {
 
 static void on_main_destroy(GtkWidget *w, gpointer data) {
 	(void)w; (void)data;
-	g_ui_running = FALSE;
+	g_atomic_int_set(&g_ui_running, FALSE);
 	g_main_win = NULL;
 	g_main_web = NULL;
 	gtk_main_quit();
 }
 
-void aetheris_linux_run(const char *url, const unsigned char *icon_png, int icon_len, int is_dark) {
+extern int goLinuxTrayMode(void);
+extern void goLinuxPlay(void);
+
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+static GtkStatusIcon *tray_icon;
+static GObject *indicator;
+static GtkWidget *tray_menu;
+static gboolean has_watcher;
+
+static void watcher_changed(GDBusConnection *bus, const gchar *name, const gchar *owner, gpointer arg) {
+	(void)bus; (void)name; (void)owner; (void)arg;
+	has_watcher = TRUE;
+}
+
+static void watcher_lost(GDBusConnection *bus, const gchar *name, gpointer arg) {
+	(void)bus; (void)name; (void)arg;
+	if (has_watcher && g_main_win && !gtk_widget_get_visible(g_main_win))
+		aetheris_linux_set_visible(1);
+	has_watcher = FALSE;
+}
+
+static void tray_open(void) {
+	aetheris_linux_set_visible(1);
+}
+
+static void tray_play(void) {
+	tray_open();
+	goLinuxPlay();
+}
+
+static void tray_popup(GtkStatusIcon *icon, guint button, guint when, gpointer arg) {
+	(void)arg;
+	gtk_menu_popup(GTK_MENU(tray_menu), NULL, NULL, gtk_status_icon_position_menu, icon, button, when);
+}
+
+static void tray_item(const char *text, GCallback callback) {
+	GtkWidget *item = gtk_menu_item_new_with_label(text);
+	g_signal_connect_swapped(item, "activate", callback, NULL);
+	gtk_menu_shell_append(GTK_MENU_SHELL(tray_menu), item);
+}
+
+// Load Ayatana at runtime on Wayland/KDE. Plain GTK3 remains sufficient.
+static guint setup_tray(const char *icon_path) {
+	tray_menu = gtk_menu_new();
+	tray_item("Открыть Aetheris", G_CALLBACK(tray_open));
+	tray_item("Играть", G_CALLBACK(tray_play));
+	tray_item("Выход", G_CALLBACK(aetheris_linux_quit));
+	gtk_widget_show_all(tray_menu);
+	void *lib = dlopen("libayatana-appindicator3.so.1", RTLD_LAZY | RTLD_LOCAL);
+	if (lib && icon_path && *icon_path) {
+		GObject *(*create)(const char*, const char*, int) = dlsym(lib, "app_indicator_new");
+		void (*set_status)(GObject*, int) = dlsym(lib, "app_indicator_set_status");
+		void (*set_menu)(GObject*, GtkMenu*) = dlsym(lib, "app_indicator_set_menu");
+		if (create && set_status && set_menu)
+			indicator = create("aetheris-launcher", icon_path, 0);
+		if (indicator) {
+			set_menu(indicator, GTK_MENU(tray_menu));
+			set_status(indicator, 1);
+			return g_bus_watch_name(G_BUS_TYPE_SESSION, "org.kde.StatusNotifierWatcher",
+				G_BUS_NAME_WATCHER_FLAGS_NONE, watcher_changed, watcher_lost, NULL, NULL);
+		}
+	}
+	tray_icon = gtk_status_icon_new_from_pixbuf(gtk_window_get_icon(GTK_WINDOW(g_main_win)));
+	gtk_status_icon_set_tooltip_text(tray_icon, "Aetheris");
+	g_signal_connect_swapped(tray_icon, "activate", G_CALLBACK(tray_open), NULL);
+	g_signal_connect(tray_icon, "popup-menu", G_CALLBACK(tray_popup), NULL);
+	gtk_status_icon_set_visible(tray_icon, TRUE);
+	return 0;
+}
+
+static void hide_to_tray(void) {
+	goOnLinuxWindowActive(0);
+	if (has_watcher || (tray_icon && gtk_status_icon_is_embedded(tray_icon)))
+		gtk_widget_hide(g_main_win);
+	else
+		gtk_window_iconify(GTK_WINDOW(g_main_win));
+}
+
+static gboolean on_delete(GtkWidget *win, GdkEvent *event, gpointer data) {
+	(void)win; (void)event; (void)data;
+	if (!goLinuxTrayMode()) return FALSE;
+	hide_to_tray();
+	return TRUE;
+}
+G_GNUC_END_IGNORE_DEPRECATIONS
+
+void aetheris_linux_run(const char *icon_path, const char *url, const unsigned char *icon_png, int icon_len, int is_dark) {
 	int argc = 0;
 	char **argv = NULL;
 	gtk_init(&argc, &argv);
@@ -87,6 +174,8 @@ void aetheris_linux_run(const char *url, const unsigned char *icon_png, int icon
 		}
 	}
 
+	guint watch = setup_tray(icon_path);
+	g_signal_connect(g_main_win, "delete-event", G_CALLBACK(on_delete), NULL);
 	g_main_web = WEBKIT_WEB_VIEW(webkit_web_view_new());
 	WebKitSettings *wk_settings = webkit_web_view_get_settings(g_main_web);
 	webkit_settings_set_enable_developer_extras(wk_settings, FALSE);
@@ -102,26 +191,32 @@ void aetheris_linux_run(const char *url, const unsigned char *icon_png, int icon
 	webkit_web_view_load_uri(g_main_web, url);
 	gtk_widget_show_all(g_main_win);
 
-	g_ui_running = TRUE;
+	g_atomic_int_set(&g_ui_running, TRUE);
 	gtk_main();
+	if (watch) g_bus_unwatch_name(watch);
+	g_clear_object(&indicator);
+	g_clear_object(&tray_icon);
 }
 
 static gboolean idle_set_visible(gpointer data) {
 	int visible = GPOINTER_TO_INT(data);
 	if (!g_main_win) return G_SOURCE_REMOVE;
-	if (visible) {
+	if (visible == 2) {
+		goOnLinuxWindowActive(0);
+		gtk_window_iconify(GTK_WINDOW(g_main_win));
+	} else if (visible) {
+		gtk_window_deiconify(GTK_WINDOW(g_main_win));
 		gtk_widget_show_all(g_main_win);
 		gtk_window_present(GTK_WINDOW(g_main_win));
 		goOnLinuxWindowActive(1);
 	} else {
-		goOnLinuxWindowActive(0);
-		gtk_widget_hide(g_main_win);
+		hide_to_tray();
 	}
 	return G_SOURCE_REMOVE;
 }
 
 void aetheris_linux_set_visible(int visible) {
-	if (!g_ui_running) return;
+	if (!g_atomic_int_get(&g_ui_running)) return;
 	g_idle_add(idle_set_visible, GINT_TO_POINTER(visible));
 }
 
@@ -132,7 +227,7 @@ static gboolean idle_set_theme(gpointer data) {
 }
 
 void aetheris_linux_set_theme(int dark) {
-	if (!g_ui_running) return;
+	if (!g_atomic_int_get(&g_ui_running)) return;
 	g_idle_add(idle_set_theme, GINT_TO_POINTER(dark));
 }
 
@@ -140,14 +235,14 @@ static gboolean idle_quit(gpointer data) {
 	(void)data;
 	if (g_main_win) {
 		gtk_widget_destroy(g_main_win);
-	} else if (g_ui_running) {
+	} else if (g_atomic_int_get(&g_ui_running)) {
 		gtk_main_quit();
 	}
 	return G_SOURCE_REMOVE;
 }
 
 void aetheris_linux_quit(void) {
-	if (g_ui_running) {
+	if (g_atomic_int_get(&g_ui_running)) {
 		g_idle_add(idle_quit, NULL);
 	}
 }
@@ -185,7 +280,7 @@ static gboolean idle_pick_dialog(gpointer data) {
 }
 
 void aetheris_linux_pick_dialog(int req_id, int mode, const char *title) {
-	if (!g_ui_running) {
+	if (!g_atomic_int_get(&g_ui_running)) {
 		goOnLinuxDialogResult(req_id, "");
 		return;
 	}

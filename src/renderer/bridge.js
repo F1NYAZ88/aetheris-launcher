@@ -13,6 +13,7 @@
       'launcher:log',
       'launcher:exit',
       'launcher:windowActive',
+      'launcher:play',
     ];
     for (const ch of channels) {
       eventSource.addEventListener(ch, (evt) => {
@@ -83,6 +84,7 @@
     openExternal: (url) => rpc('shell:openExternal', url),
     detectJava: () => rpc('java:detect'),
 
+    skinHead: (id, force = false) => rpc('skin:head', { id, force }),
     loginOffline: (username) => rpc('auth:loginOffline', username),
     loginDrasl: (login, password) => rpc('auth:loginDrasl', { login, password }),
     refreshAccount: (id) => rpc('auth:refresh', id),
@@ -95,11 +97,15 @@
     syncModpack: (forceRefresh = true) => rpc('modpack:sync', Boolean(forceRefresh)),
 
     launchGame: (opts) => rpc('game:launch', opts || {}),
+    restartGame: (opts) => rpc('game:restart', opts),
+    checkUpdate: () => rpc('update:check'),
+    installUpdate: (version) => rpc('update:install', version),
     killGame: () => rpc('game:kill'),
 
     onProgress: (cb) => subscribe('launcher:progress', cb),
     onLog: (cb) => subscribe('launcher:log', cb),
     onExit: (cb) => subscribe('launcher:exit', cb),
+    onPlay: (cb) => subscribe('launcher:play', cb),
     onWindowActive: (cb) => subscribe('launcher:windowActive', cb),
   };
 })();

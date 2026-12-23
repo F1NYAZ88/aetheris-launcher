@@ -158,3 +158,11 @@ func TestResolveVersionProfileAndExpandArgs(t *testing.T) {
 		t.Fatalf("unexpected expanded game args: %v", expanded)
 	}
 }
+
+func TestRedactToken(t *testing.T) {
+	var got string
+	redactToken(func(line string) { got = line }, "sensitive")("--accessToken sensitive [sensitive]")
+	if got != "--accessToken [скрыто] [[скрыто]]" {
+		t.Fatal("token not redacted")
+	}
+}

@@ -64,3 +64,26 @@ func TestStoreMigrationsAndUpdates(t *testing.T) {
 		t.Fatalf("expected empty accounts after removal: %+v", afterDel)
 	}
 }
+
+func TestWindowAndSnowMigration(t *testing.T) {
+	for _, tc := range []struct{ json, action, snow string }{
+		{`{"closeLauncherOnStart":true,"snowEnabled":true}`, "minimize", "light"},
+		{`{"closeLauncherOnStart":false,"snowEnabled":false}`, "stay", "off"},
+		{`{"afterLaunchAction":"close","snowMode":"blizzard","snowEnabled":false}`, "close", "blizzard"},
+	} {
+		dir := t.TempDir()
+		s := &Store{configDir: dir, configPath: filepath.Join(dir, "launcher-config.json")}
+		if err := os.WriteFile(s.configPath, []byte(tc.json), 0600); err != nil {
+			t.Fatal(err)
+		}
+		s.load()
+		if c := s.GetPublicSettings(); c.AfterLaunchAction != tc.action || c.SnowMode != tc.snow {
+			t.Fatal(c)
+		}
+		s.UpdateSettings(map[string]any{"afterLaunchAction": "tray", "snowMode": "blizzard"})
+		s.load()
+		if c := s.GetPublicSettings(); c.AfterLaunchAction != "tray" || c.SnowMode != "blizzard" {
+			t.Fatal(c)
+		}
+	}
+}

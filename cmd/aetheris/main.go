@@ -9,14 +9,27 @@ import (
 )
 
 func main() {
+	var controller *app.App
+	hooks := buildPlatformHooks(&controller)
+	release, err := singleInstance(func() {
+		if hooks.SetWindowVisible != nil {
+			hooks.SetWindowVisible(true)
+		}
+	})
+	if err != nil {
+		showFatal("Aetheris", err.Error())
+		return
+	}
+	if release == nil {
+		return
+	}
+	defer release()
+
 	cfgStore, err := store.New()
 	if err != nil {
 		showFatal("Aetheris", fmt.Sprintf("Ошибка инициализации конфигурации: %v", err))
 		os.Exit(1)
 	}
-
-	var controller *app.App
-	hooks := buildPlatformHooks(&controller)
 
 	controller, err = app.NewApp(cfgStore, hooks)
 	if err != nil {
@@ -30,7 +43,6 @@ func main() {
 		os.Exit(1)
 	}
 	defer stopHTTP()
-	defer controller.KillRunningGame()
 
 	runUI(controller, cfgStore, baseURL)
 }

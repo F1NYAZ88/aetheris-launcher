@@ -22,7 +22,9 @@ import (
 	"aetheris-launcher/internal/modpack"
 	"aetheris-launcher/internal/platform"
 	"aetheris-launcher/internal/serverping"
+	"aetheris-launcher/internal/skins"
 	"aetheris-launcher/internal/store"
+	"aetheris-launcher/internal/updater"
 	"aetheris-launcher/internal/versions"
 	"aetheris-launcher/src/renderer"
 )
@@ -33,6 +35,7 @@ type PlatformHooks struct {
 	SelectJava       func() string
 	SetWindowTheme   func(dark bool)
 	SetWindowVisible func(visible bool)
+	AfterLaunch      func(string)
 }
 
 type sseEvent struct {
@@ -43,13 +46,16 @@ type sseEvent struct {
 // App coordinates config storage, Minecraft launch lifecycle, SSE events, and RPC serving.
 type App struct {
 	store *store.Store
+	skins *skins.Cache
 	ygg   *auth.Yggdrasil
 	hooks PlatformHooks
 	token string
 
-	prepareMu   sync.Mutex // Launch and manual sync both write to the same installation.
-	gameMu      sync.Mutex
-	runningGame *launcher.RunningGame
+	prepareMu       sync.Mutex // Launch and manual sync both write to the same installation.
+	gameMu          sync.Mutex
+	runningGame     *launcher.RunningGame
+	restarting      bool
+	updateInstalled bool
 
 	subsMu sync.Mutex
 	subs   map[chan sseEvent]struct{}
@@ -63,6 +69,7 @@ func NewApp(cfgStore *store.Store, hooks PlatformHooks) (*App, error) {
 	}
 	return &App{
 		store: cfgStore,
+		skins: skins.New(),
 		ygg:   auth.NewYggdrasil(),
 		hooks: hooks,
 		token: hex.EncodeToString(tokBytes),
@@ -87,7 +94,9 @@ func (a *App) Emit(channel string, payload any) {
 	a.subsMu.Unlock()
 }
 
-// KillRunningGame terminates an active game process on shutdown.
+func (a *App) TrayMode() bool { return a.store.GetPublicSettings().AfterLaunchAction == "tray" }
+
+// KillRunningGame terminates an active game process on explicit request.
 func (a *App) KillRunningGame() {
 	a.gameMu.Lock()
 	rg := a.runningGame
@@ -259,15 +268,33 @@ func decodeParam[T any](raw json.RawMessage) (T, error) {
 
 func (a *App) dispatchRPC(ctx context.Context, method string, rawParams json.RawMessage) (any, error) {
 	// Serialize token rotation, login and logout with game preparation.
-	if method == "game:launch" || method == "modpack:sync" || strings.HasPrefix(method, "auth:") {
+	if method == "game:launch" || method == "game:restart" || method == "update:install" || method == "modpack:sync" || strings.HasPrefix(method, "auth:") {
 		if !a.prepareMu.TryLock() {
 			return nil, errors.New("уже идёт подготовка игры")
 		}
 		defer a.prepareMu.Unlock()
 		a.gameMu.Lock()
-		running := a.runningGame != nil
+		game := a.runningGame
+		running := game != nil
+		if method == "game:restart" && running {
+			a.restarting = true
+		}
 		a.gameMu.Unlock()
-		if running && method != "auth:selectAccount" && method != "auth:loginOffline" {
+		if method == "game:restart" {
+			if !running {
+				return nil, errors.New("игра не запущена")
+			}
+			a.Emit("launcher:progress", modpack.Progress{Stage: "restart", Message: "Завершение Minecraft…"})
+			stopCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+			err := game.Stop(stopCtx)
+			cancel()
+			a.gameMu.Lock()
+			a.restarting = false
+			a.gameMu.Unlock()
+			if err != nil {
+				return nil, err
+			}
+		} else if running && method != "auth:selectAccount" && method != "auth:loginOffline" {
 			return nil, errors.New("игра уже запущена")
 		}
 	}
@@ -371,6 +398,20 @@ func (a *App) dispatchRPC(ctx context.Context, method string, rawParams json.Raw
 			return []java.Installation{}, nil
 		}
 		return list, nil
+
+	case "skin:head":
+		opt, err := decodeParam[struct {
+			ID    string
+			Force bool
+		}](rawParams)
+		if err != nil {
+			return "", err
+		}
+		account := a.store.GetAccountByID(&opt.ID)
+		if account == nil || account.Type != "drasl" {
+			return "", nil
+		}
+		return a.skins.Get(ctx, account.UUID, opt.Force), nil
 
 	case "auth:loginOffline":
 		nick, err := decodeParam[string](rawParams)
@@ -482,7 +523,23 @@ func (a *App) dispatchRPC(ctx context.Context, method string, rawParams json.Raw
 			"modpack":           modpack.GetModpackStatus(cfg.GameDir, cfg.EnabledMods),
 		}, nil
 
-	case "game:launch":
+	case "update:check":
+		return updater.Check(ctx)
+	case "update:install":
+		v, err := decodeParam[string](rawParams)
+		if err != nil {
+			return nil, err
+		}
+		if a.updateInstalled {
+			return nil, errors.New("обновление уже подготовлено")
+		}
+		if err = updater.Install(ctx, v); err != nil {
+			return nil, err
+		}
+		a.updateInstalled = true
+		return true, nil
+
+	case "game:launch", "game:restart":
 		opts, _ := decodeParam[map[string]any](rawParams)
 		cfg := a.store.GetAll()
 		acc := a.store.GetAccountByID(cfg.SelectedAccountId)
@@ -580,8 +637,12 @@ func (a *App) dispatchRPC(ctx context.Context, method string, rawParams json.Raw
 				flushLogs()
 				a.gameMu.Lock()
 				a.runningGame = nil
+				restarting := a.restarting
 				a.gameMu.Unlock()
-				if a.hooks.SetWindowVisible != nil {
+				if restarting {
+					return
+				}
+				if (cfg.AfterLaunchAction == "minimize" || cfg.AfterLaunchAction == "tray") && a.hooks.SetWindowVisible != nil {
 					a.hooks.SetWindowVisible(true)
 				}
 				a.Emit("launcher:exit", map[string]any{
@@ -598,8 +659,8 @@ func (a *App) dispatchRPC(ctx context.Context, method string, rawParams json.Raw
 		a.runningGame = rg
 		a.gameMu.Unlock()
 
-		if cfg.CloseLauncherOnStart && a.hooks.SetWindowVisible != nil {
-			a.hooks.SetWindowVisible(false)
+		if a.hooks.AfterLaunch != nil {
+			a.hooks.AfterLaunch(cfg.AfterLaunchAction)
 		}
 		close(registered)
 		return map[string]any{"pid": 1, "versionId": targetVersion}, nil

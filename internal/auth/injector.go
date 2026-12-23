@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"aetheris-launcher/internal/buildinfo"
 	"aetheris-launcher/internal/downloader"
 )
 
@@ -46,7 +47,7 @@ func ensureAgent(ctx context.Context, client *http.Client, path, digest string) 
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "AetherisLauncher/1.0.0")
+	req.Header.Set("User-Agent", buildinfo.UserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("загрузка authlib-injector: %w", err)

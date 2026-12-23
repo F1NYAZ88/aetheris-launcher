@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"aetheris-launcher/internal/buildinfo"
 	"aetheris-launcher/internal/downloader"
 )
 
@@ -21,7 +22,7 @@ const (
 	TargetMCVersion = "26.3"
 	TargetLoader    = "fabric"
 	modrinthAPI     = "https://api.modrinth.com/v2"
-	userAgent       = "AetherisLauncher/1.0.0 (community-26.3)"
+	userAgent       = buildinfo.UserAgent + " (community-26.3)"
 )
 
 // CuratedMod defines one mod in the built-in 26.3 Fabric pack.

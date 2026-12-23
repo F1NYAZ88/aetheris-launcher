@@ -160,6 +160,7 @@
         </nav>
 
         <div class="sidebar-footer">
+          <nav id="communityLinks" aria-label="Сообщество"></nav>
           <div class="appearance-quick">
             <button class="quick-pill" id="btnQuickTheme" title="Переключить тему">
               <svg class="ui-icon sm"><use href="#ico-moon" id="quickThemeIcon"></use></svg>
@@ -190,6 +191,10 @@
           </button>
           <span class="topbar-title" id="topbarTitle">Играть</span>
         </div>
+        <div id="updateBanner" class="hidden" role="status">
+          <span id="updateLabel"></span>
+          <button class="btn-link" id="btnUpdate">Обновить</button>
+        </div>
         <div class="folder-actions">
           <button class="btn-ico folder-action" id="btnScreenshots" title="Открыть папку скриншотов">
             <svg class="ui-icon"><use href="#ico-image"></use></svg>
@@ -217,7 +222,7 @@
       <!-- Tab: Play -->
       <section class="tab-panel active" id="tab-play">
         <div class="play-home">
-          <div class="home-brand">
+          <div class="home-brand" id="landscape" data-time="night">
             <svg class="panorama" viewBox="0 0 400 112" preserveAspectRatio="none" shape-rendering="crispEdges" aria-hidden="true">
               <defs>
                 <!-- Snow-capped spruce, anchored at the base of its trunk. -->
@@ -241,7 +246,11 @@
                   <use href="#spark" x="174" y="12"/><use href="#spark" x="283" y="19"/><use href="#spark" x="345" y="17"/>
                 </g>
               </g>
-              <g fill="var(--moon)">
+              <g class="sun" fill="var(--sun)">
+                <path opacity=".2" d="M299 11h28v28h-28z"/>
+                <path d="M304 16h18v18h-18z"/>
+              </g>
+              <g class="moon" fill="var(--moon)">
                 <path opacity=".07" d="M293 5h40v40h-40z"/>
                 <path opacity=".14" d="M299 11h28v28h-28z"/>
                 <path d="M304 16h18v18h-18z"/>
@@ -288,7 +297,7 @@
               <path fill="#342638" d="M274 67v-6h5v-5h5v-5h5v-5h5v-4h24v5h5v5h5v5h5v5h6v5h-24v-4h-5v-5h-5v-5h-5v-4h-4v4h-5v5h-5v5h-5v4z"/>
               <path fill="var(--frost)" d="M298 42h20v5h5v5h5v5h5v5h6v2h-24v-5h-5v-5h-5v-5h-5z"/>
               <path fill="var(--snow)" d="M273 63v-4h5v-5h5v-5h5v-5h5v-4h25v5h-16v3h-7v2h-5v5h-5v5h-5v3zM314 51h9v3h-9zM324 57h9v2h-9z"/>
-              <path fill="#ffcf83" d="M291 83h14v2h5v2h-25v-2h6zM286 96h16v2h-16zM294 100h20v1h-20zM283 104h14v1h-14zM306 108h5v1h-5z"/>
+              <path fill="var(--reflection)" d="M291 83h14v2h5v2h-25v-2h6zM286 96h16v2h-16zM294 100h20v1h-20zM283 104h14v1h-14zM306 108h5v1h-5z"/>
               <path fill="var(--ice)" d="M249 96h29v1h-29zM302 103h28v1h-28zM275 108h23v2h-23z"/>
               <use href="#spruce" transform="translate(256 85) scale(.68)"/><use href="#spruce" transform="translate(343 87) scale(.69)"/>
               <use href="#spruce" transform="translate(370 89) scale(1.24)"/><use href="#spruce" transform="translate(393 94) scale(1.83)"/>
@@ -355,6 +364,10 @@
               </div>
             </div>
 
+            <details id="playersSample" class="hidden">
+              <summary>Игроки онлайн</summary>
+              <div id="playerNames"></div>
+            </details>
             <div class="group-row">
               <div class="group-label"><svg class="ui-icon"><use href="#ico-versions"></use></svg>Сборка</div>
               <div class="group-value-wrap">
@@ -519,9 +532,17 @@
           </div>
           <div class="setting-row">
             <div class="setting-info">
-              <label for="chkSnowEnabled">Снег в лаунчере</label>
+              <label for="snowSelectBtn">Снег в лаунчере</label>
             </div>
-            <input type="checkbox" class="apple-switch" id="chkSnowEnabled" />
+            <div class="apple-select select-compact" id="snowSelect" data-value="off">
+              <button type="button" class="apple-select-trigger" id="snowSelectBtn" aria-haspopup="listbox" aria-expanded="false">
+                <span class="apple-select-label">Выключен</span>
+                <svg class="apple-select-chevron" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M4.5 6.25 8 9.75l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+              <div class="apple-select-menu hidden" role="listbox"></div>
+            </div>
           </div>
         </div>
 
@@ -602,9 +623,17 @@
           </div>
           <div class="setting-row">
             <div class="setting-info">
-              <label for="chkHideOnStart">Сворачивать при запуске</label>
+              <label for="afterLaunchSelectBtn">После запуска игры</label>
             </div>
-            <input type="checkbox" class="apple-switch" id="chkHideOnStart" />
+            <div class="apple-select" id="afterLaunchSelect" data-value="stay">
+              <button type="button" class="apple-select-trigger" id="afterLaunchSelectBtn" aria-haspopup="listbox" aria-expanded="false">
+                <span class="apple-select-label">Оставить открытым</span>
+                <svg class="apple-select-chevron" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M4.5 6.25 8 9.75l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+              <div class="apple-select-menu hidden" role="listbox"></div>
+            </div>
           </div>
         </div>
       </section>
@@ -617,6 +646,13 @@
             <button class="btn btn-secondary" id="btnCopyLogs">Копировать</button>
             <button class="btn btn-secondary" id="btnClearLogs">Очистить</button>
           </div>
+        </div>
+        <div class="mod-filters" id="logFilters" role="group" aria-label="Уровень сообщений">
+          <button data-level="all" aria-pressed="true">Все</button>
+          <button data-level="INFO" aria-pressed="false">INFO</button>
+          <button data-level="WARN" aria-pressed="false">WARN</button>
+          <button data-level="ERROR" aria-pressed="false">ERROR</button>
+          <button data-level="Launcher" aria-pressed="false">Launcher</button>
         </div>
         <pre class="console-output" id="consoleOutput">Логи запуска Minecraft будут появляться здесь.</pre>
       </section>
@@ -634,6 +670,9 @@
           </div>
         </div>
         <div class="launch-actions">
+          <button class="btn btn-secondary hidden" id="btnRestartGame" aria-label="Перезапустить" title="Перезапустить Minecraft">
+            <svg class="ui-icon sm"><use href="#ico-refresh"></use></svg><span>Перезапустить</span>
+          </button>
           <button class="btn btn-danger hidden" id="btnKillGame">Остановить</button>
           <button class="btn-play" id="btnLaunchGame">
             <svg class="ui-icon" aria-hidden="true"><use href="#ico-play"></use></svg>

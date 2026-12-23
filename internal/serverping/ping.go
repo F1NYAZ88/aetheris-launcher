@@ -18,15 +18,16 @@ const DefaultServerIP = "159.194.243.222"
 
 // StatusResult describes a Minecraft Server List Ping outcome.
 type StatusResult struct {
-	OK            bool   `json:"ok"`
-	Online        bool   `json:"online"`
-	Host          string `json:"host"`
-	Port          int    `json:"port"`
-	PlayersOnline int    `json:"playersOnline"`
-	PlayersMax    int    `json:"playersMax"`
-	VersionName   string `json:"versionName,omitempty"`
-	PingMs        int64  `json:"pingMs,omitempty"`
-	Error         string `json:"error,omitempty"`
+	OK            bool     `json:"ok"`
+	Online        bool     `json:"online"`
+	Host          string   `json:"host"`
+	Port          int      `json:"port"`
+	PlayersSample []string `json:"playersSample,omitempty"`
+	PlayersOnline int      `json:"playersOnline"`
+	PlayersMax    int      `json:"playersMax"`
+	VersionName   string   `json:"versionName,omitempty"`
+	PingMs        int64    `json:"pingMs,omitempty"`
+	Error         string   `json:"error,omitempty"`
 }
 
 // ParseServerAddress splits host[:port], defaulting port to 25565.
@@ -160,6 +161,9 @@ func PingMinecraftServer(address string, timeout time.Duration) StatusResult {
 			Name string `json:"name"`
 		} `json:"version"`
 		Players struct {
+			Sample []struct {
+				Name string `json:"name"`
+			} `json:"sample"`
 			Online int `json:"online"`
 			Max    int `json:"max"`
 		} `json:"players"`
@@ -168,6 +172,33 @@ func PingMinecraftServer(address string, timeout time.Duration) StatusResult {
 		return StatusResult{OK: false, Online: false, Host: host, Port: port, Error: err.Error()}
 	}
 
+	var names []string
+	for _, p := range parsed.Players.Sample {
+		var name []rune
+		format := false
+		for _, c := range p.Name {
+			if format {
+				format = false
+				continue
+			}
+			if c == '§' {
+				format = true
+				continue
+			}
+			if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' {
+				name = append(name, c)
+			}
+			if len(name) == 16 {
+				break
+			}
+		}
+		if len(name) > 0 {
+			names = append(names, string(name))
+		}
+		if len(names) == 50 {
+			break
+		}
+	}
 	pingMs := time.Since(started).Milliseconds()
 	if pingMs < 1 {
 		pingMs = 1
@@ -178,6 +209,7 @@ func PingMinecraftServer(address string, timeout time.Duration) StatusResult {
 		Online:        true,
 		Host:          host,
 		Port:          port,
+		PlayersSample: names,
 		PlayersOnline: parsed.Players.Online,
 		PlayersMax:    parsed.Players.Max,
 		VersionName:   parsed.Version.Name,

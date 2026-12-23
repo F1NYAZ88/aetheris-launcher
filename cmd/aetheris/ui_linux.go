@@ -3,6 +3,7 @@
 package main
 
 /*
+#cgo LDFLAGS: -ldl
 #cgo pkg-config: gtk+-3.0 webkit2gtk-4.1
 #include "ui_linux_gtk.h"
 #include <stdlib.h>
@@ -33,6 +34,25 @@ var (
 	dialogMu  sync.Mutex
 	dialogMap = map[int]chan string{}
 )
+
+//export goLinuxTrayMode
+func goLinuxTrayMode() C.int {
+	linuxAppMu.RLock()
+	defer linuxAppMu.RUnlock()
+	if linuxAppCtrl != nil && linuxAppCtrl.TrayMode() {
+		return 1
+	}
+	return 0
+}
+
+//export goLinuxPlay
+func goLinuxPlay() {
+	linuxAppMu.RLock()
+	defer linuxAppMu.RUnlock()
+	if linuxAppCtrl != nil {
+		linuxAppCtrl.Emit("launcher:play", true)
+	}
+}
 
 //export goOnLinuxDialogResult
 func goOnLinuxDialogResult(reqID C.int, cPath *C.char) {
@@ -77,6 +97,16 @@ func buildPlatformHooks(_ **app.App) app.PlatformHooks {
 				C.aetheris_linux_set_theme(1)
 			} else {
 				C.aetheris_linux_set_theme(0)
+			}
+		},
+		AfterLaunch: func(action string) {
+			switch action {
+			case "tray":
+				C.aetheris_linux_set_visible(0)
+			case "minimize":
+				C.aetheris_linux_set_visible(2)
+			case "close":
+				C.aetheris_linux_quit()
 			}
 		},
 		SetWindowVisible: func(visible bool) {
@@ -138,5 +168,15 @@ func runUI(controller *app.App, cfgStore *store.Store, baseURL string) {
 		isDark = 0
 	}
 
-	C.aetheris_linux_run(cURL, iconPtr, iconLen, C.int(isDark))
+	iconPath := ""
+	if file, err := os.CreateTemp("", "aetheris-*.png"); err == nil {
+		defer os.Remove(file.Name())
+		if _, err = file.Write(iconBytes); err == nil {
+			iconPath = file.Name()
+		}
+		file.Close()
+	}
+	cIconPath := C.CString(iconPath)
+	defer C.free(unsafe.Pointer(cIconPath))
+	C.aetheris_linux_run(cIconPath, cURL, iconPtr, iconLen, C.int(isDark))
 }
