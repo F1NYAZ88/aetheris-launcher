@@ -37,7 +37,10 @@ wergb.ru {
 		path /web/register* /web/complete-registration*
 	}
 	@general {
-		not path /session/minecraft/hasJoined /session/session/minecraft/hasJoined /authlib-injector/sessionserver/session/minecraft/hasJoined
+		not {
+			remote_ip 127.0.0.1 ::1 159.194.243.222
+			path /session/minecraft/hasJoined /session/session/minecraft/hasJoined /authlib-injector/sessionserver/session/minecraft/hasJoined
+		}
 	}
 
 	route {

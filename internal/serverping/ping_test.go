@@ -23,6 +23,16 @@ func TestParseServerAddress(t *testing.T) {
 	if host3 != "" || port3 != 25565 {
 		t.Fatalf("unexpected empty parse: %q:%d", host3, port3)
 	}
+
+	if h, p := ParseServerAddress("[::1]:25577"); h != "::1" || p != 25577 {
+		t.Fatalf("unexpected ipv6 host:port parse: %q:%d", h, p)
+	}
+	if h, p := ParseServerAddress("[::1]"); h != "::1" || p != 25565 {
+		t.Fatalf("unexpected bracketed ipv6 parse: %q:%d", h, p)
+	}
+	if h, p := ParseServerAddress("2001:db8::1"); h != "2001:db8::1" || p != 25565 {
+		t.Fatalf("unexpected bare ipv6 parse: %q:%d", h, p)
+	}
 }
 
 func TestPingMinecraftServerLoopback(t *testing.T) {

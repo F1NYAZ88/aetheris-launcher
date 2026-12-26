@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"aetheris-launcher/internal/modpack"
@@ -237,10 +238,29 @@ func (s *Store) saveLocked() error {
 		return err
 	}
 	tmpPath := s.configPath + ".tmp"
-	if err := os.WriteFile(tmpPath, data, 0o600); err != nil {
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmpPath, s.configPath)
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, s.configPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 // GetAll returns a copy of the full config. Session fields remain protected.
@@ -299,26 +319,39 @@ func (s *Store) UpdateSettings(partial map[string]any) PublicConfig {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if v, ok := partial["gameDir"].(string); ok && v != "" {
-		s.cfg.GameDir = v
+	if v, ok := partial["gameDir"].(string); ok {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			s.cfg.GameDir = trimmed
+		}
 	}
+	minChanged := false
 	if v, ok := asInt(partial["ramMinMb"]); ok && v > 0 {
-		s.cfg.RamMinMb = v
+		s.cfg.RamMinMb = clampInt(v, 512, 32768)
+		minChanged = true
 	}
+	maxChanged := false
 	if v, ok := asInt(partial["ramMaxMb"]); ok && v > 0 {
-		s.cfg.RamMaxMb = v
+		s.cfg.RamMaxMb = clampInt(v, 512, 32768)
+		maxChanged = true
+	}
+	if s.cfg.RamMaxMb < s.cfg.RamMinMb {
+		if maxChanged && !minChanged {
+			s.cfg.RamMinMb = s.cfg.RamMaxMb
+		} else {
+			s.cfg.RamMaxMb = s.cfg.RamMinMb
+		}
 	}
 	if v, ok := partial["javaPath"].(string); ok {
-		s.cfg.JavaPath = v
+		s.cfg.JavaPath = strings.TrimSpace(v)
 	}
 	if v, ok := partial["jvmArgs"].(string); ok {
 		s.cfg.JvmArgs = v
 	}
 	if v, ok := asInt(partial["windowWidth"]); ok && v > 0 {
-		s.cfg.WindowWidth = v
+		s.cfg.WindowWidth = clampInt(v, 320, 7680)
 	}
 	if v, ok := asInt(partial["windowHeight"]); ok && v > 0 {
-		s.cfg.WindowHeight = v
+		s.cfg.WindowHeight = clampInt(v, 240, 4320)
 	}
 	if v, ok := partial["afterLaunchAction"].(string); ok {
 		switch v {
@@ -343,7 +376,13 @@ func (s *Store) UpdateSettings(partial map[string]any) PublicConfig {
 		if rawSel == nil {
 			s.cfg.SelectedAccountId = nil
 		} else if str, ok := rawSel.(string); ok {
-			s.cfg.SelectedAccountId = &str
+			for _, acc := range s.cfg.Accounts {
+				if acc.ID == str {
+					id := str
+					s.cfg.SelectedAccountId = &id
+					break
+				}
+			}
 		}
 	}
 	if rawMods, ok := partial["enabledMods"].([]any); ok {
@@ -353,9 +392,9 @@ func (s *Store) UpdateSettings(partial map[string]any) PublicConfig {
 				slugs = append(slugs, str)
 			}
 		}
-		s.cfg.EnabledMods = slugs
+		s.cfg.EnabledMods = filterCuratedSlugs(slugs)
 	} else if slugs, ok := partial["enabledMods"].([]string); ok {
-		s.cfg.EnabledMods = append([]string(nil), slugs...)
+		s.cfg.EnabledMods = filterCuratedSlugs(slugs)
 	}
 	if v, ok := partial["theme"].(string); ok {
 		if v == "light" {
@@ -454,6 +493,32 @@ func (s *Store) RemoveAccount(id string) (PublicConfig, error) {
 		}
 	}
 	return s.commitAccountsLocked(prev)
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func filterCuratedSlugs(raw []string) []string {
+	valid := make(map[string]bool, len(modpack.CuratedMods))
+	for _, m := range modpack.CuratedMods {
+		valid[m.Slug] = true
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, s := range raw {
+		if valid[s] && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func asInt(val any) (int, bool) {

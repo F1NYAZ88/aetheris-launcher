@@ -37,3 +37,13 @@ func TestBatchDoesNotReportSuccessOnCancellation(t *testing.T) {
 		t.Fatalf("expected cancellation, got %v", err)
 	}
 }
+
+func TestFileMatchesSHA1EmptyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "empty")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if FileMatchesSHA1(path, "") {
+		t.Fatal("0-byte file must not count as valid when SHA-1 is empty")
+	}
+}

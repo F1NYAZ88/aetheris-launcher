@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -180,7 +182,7 @@ func fetchModrinthVersions(ctx context.Context, projectOrSlug string) ([]modrint
 		return nil, fmt.Errorf("Modrinth HTTP %d (%s)", resp.StatusCode, u)
 	}
 	var out []modrinthVersion
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -299,6 +301,8 @@ func resolveMods(ctx context.Context, selected []string, onProgress func(Progres
 	return files, nil
 }
 
+var incompatibleMC262Re = regexp.MustCompile(`(?:^|[-_+.\s])(?:mc)?26\.2(?:[-_+.\s]|\.jar$)`)
+
 func quarantineIncompatibleJars(modsDir string, onLog func(string)) {
 	entries, err := os.ReadDir(modsDir)
 	if err != nil {
@@ -310,12 +314,23 @@ func quarantineIncompatibleJars(modsDir string, onLog func(string)) {
 			continue
 		}
 		lower := strings.ToLower(entry.Name())
-		if strings.Contains(lower, "26.2") ||
+		isOld262 := !strings.Contains(lower, "26.3") && incompatibleMC262Re.MatchString(lower)
+		if isOld262 ||
 			strings.Contains(lower, "vulkancompat") ||
 			strings.Contains(lower, "xaeros_minimap") ||
 			strings.Contains(lower, "xaeros-minimap") {
-			_ = os.MkdirAll(backupDir, 0o755)
-			_ = os.Rename(filepath.Join(modsDir, entry.Name()), filepath.Join(backupDir, entry.Name()))
+			if err := os.MkdirAll(backupDir, 0o755); err != nil {
+				if onLog != nil {
+					onLog(fmt.Sprintf("[Modpack] Не удалось создать папку резервной копии для %q: %v\n", entry.Name(), err))
+				}
+				continue
+			}
+			if err := os.Rename(filepath.Join(modsDir, entry.Name()), filepath.Join(backupDir, entry.Name())); err != nil {
+				if onLog != nil {
+					onLog(fmt.Sprintf("[Modpack] Не удалось переместить несовместимый файл %q: %v\n", entry.Name(), err))
+				}
+				continue
+			}
 			if onLog != nil {
 				onLog(fmt.Sprintf("[Modpack] Перемещён несовместимый файл %q в mods-incompatible-backup.\n", entry.Name()))
 			}
@@ -323,8 +338,13 @@ func quarantineIncompatibleJars(modsDir string, onLog func(string)) {
 	}
 }
 
+const syncCacheTTL = 24 * time.Hour
+
 func isPackAlreadySynced(gameDir string, saved *SavedManifest, enabledSlugs []string) bool {
 	if saved == nil || saved.MCVersion != TargetMCVersion || saved.Loader != TargetLoader || len(saved.Files) == 0 {
+		return false
+	}
+	if updatedAt, err := time.Parse(time.RFC3339, saved.UpdatedAt); err != nil || time.Since(updatedAt) >= syncCacheTTL {
 		return false
 	}
 	savedSet := make(map[string]bool, len(saved.SelectedSlugs))
@@ -443,11 +463,40 @@ func SyncModpackTarget(
 		return nil, err
 	}
 
+	type movedEntry struct {
+		dst    string
+		backup string
+	}
+	moved := make([]movedEntry, 0, len(tasks))
+	rollback := func() {
+		for i := len(moved) - 1; i >= 0; i-- {
+			m := moved[i]
+			if m.backup != "" {
+				_ = os.Rename(m.backup, m.dst)
+			} else {
+				_ = os.Remove(m.dst)
+			}
+		}
+	}
 	for _, task := range tasks {
 		name := filepath.Base(task.DestPath)
-		if err := os.Rename(task.DestPath, filepath.Join(modsDir, name)); err != nil {
+		dst := filepath.Join(modsDir, name)
+		backup := ""
+		if _, err := os.Stat(dst); err == nil {
+			backup = filepath.Join(staging, "bak-"+name)
+			if err := os.Rename(dst, backup); err != nil {
+				rollback()
+				return nil, err
+			}
+		}
+		if err := os.Rename(task.DestPath, dst); err != nil {
+			if backup != "" {
+				_ = os.Rename(backup, dst)
+			}
+			rollback()
 			return nil, err
 		}
+		moved = append(moved, movedEntry{dst: dst, backup: backup})
 		if onLog != nil {
 			onLog(fmt.Sprintf("[Modpack] Скачан %s\n", name))
 		}
@@ -477,7 +526,7 @@ func SyncModpackTarget(
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(getManifestPath(gameDir), raw, 0o644); err != nil {
+	if err := writeFileAtomic(getManifestPath(gameDir), raw, 0o644); err != nil {
 		return nil, err
 	}
 	if onLog != nil {
@@ -513,6 +562,20 @@ func GetModpackStatus(gameDir string, enabledSlugs []string) Status {
 	slugs := enabledSlugs
 	if slugs == nil {
 		slugs = DefaultEnabledModSlugs()
+	} else {
+		valid := make(map[string]bool, len(CuratedMods))
+		for _, m := range CuratedMods {
+			valid[m.Slug] = true
+		}
+		seen := make(map[string]bool, len(slugs))
+		filtered := make([]string, 0, len(slugs))
+		for _, s := range slugs {
+			if valid[s] && !seen[s] {
+				seen[s] = true
+				filtered = append(filtered, s)
+			}
+		}
+		slugs = filtered
 	}
 
 	return Status{
@@ -524,4 +587,36 @@ func GetModpackStatus(gameDir string, enabledSlugs []string) Status {
 		SyncedFileCount: syncedCount,
 		InstalledJars:   installedJars,
 	}
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".aetheris-manifest-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }

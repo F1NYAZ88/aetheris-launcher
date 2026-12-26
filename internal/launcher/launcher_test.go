@@ -166,3 +166,11 @@ func TestRedactToken(t *testing.T) {
 		t.Fatal("token not redacted")
 	}
 }
+
+func TestParseCustomJvmArgs(t *testing.T) {
+	got := parseCustomJvmArgs(`-XX:+UseG1GC -Dmy.prop="hello world" "plain arg" -Dempty=""`)
+	want := []string{"-XX:+UseG1GC", "-Dmy.prop=hello world", "plain arg", "-Dempty="}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

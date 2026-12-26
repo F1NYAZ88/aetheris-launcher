@@ -2,6 +2,7 @@ package skins
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"image"
 	"image/color"
@@ -76,5 +77,24 @@ func TestHeadAndCache(t *testing.T) {
 	png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 128, 128)))
 	if renderHead(b.Bytes()) != "" || renderHead([]byte("bad")) != "" {
 		t.Fatal("invalid image accepted")
+	}
+}
+
+func TestCancelledContextNotCached(t *testing.T) {
+	c := New()
+	const id = "00000000000000000000000000000002"
+	c.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		return nil, r.Context().Err()
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := c.Get(ctx, id, false); got != "" {
+		t.Fatalf("expected empty head on cancelled ctx, got %q", got)
+	}
+	c.mu.Lock()
+	_, exists := c.entries[id]
+	c.mu.Unlock()
+	if exists {
+		t.Fatal("cancelled lookup must not poison cache")
 	}
 }

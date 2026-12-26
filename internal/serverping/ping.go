@@ -30,11 +30,22 @@ type StatusResult struct {
 	Error         string   `json:"error,omitempty"`
 }
 
-// ParseServerAddress splits host[:port], defaulting port to 25565.
+// ParseServerAddress splits host[:port] (including bracketed IPv6), defaulting port to 25565.
 func ParseServerAddress(address string) (string, int) {
 	raw := strings.TrimSpace(address)
 	if raw == "" {
 		return "", 25565
+	}
+	if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
+		return raw[1 : len(raw)-1], 25565
+	}
+	if host, portStr, err := net.SplitHostPort(raw); err == nil {
+		if portNum, err := strconv.Atoi(strings.TrimSpace(portStr)); err == nil && portNum > 0 && portNum <= 65535 {
+			return strings.TrimSpace(host), portNum
+		}
+	}
+	if net.ParseIP(raw) != nil {
+		return raw, 25565
 	}
 	if idx := strings.LastIndex(raw, ":"); idx > 0 && !strings.Contains(raw, "]") {
 		hostPart := strings.TrimSpace(raw[:idx])
@@ -199,7 +210,7 @@ func PingMinecraftServer(address string, timeout time.Duration) StatusResult {
 			break
 		}
 	}
-	pingMs := time.Since(started).Milliseconds()
+	pingMs := measurePingPong(conn, started)
 	if pingMs < 1 {
 		pingMs = 1
 	}
@@ -215,4 +226,30 @@ func PingMinecraftServer(address string, timeout time.Duration) StatusResult {
 		VersionName:   parsed.Version.Name,
 		PingMs:        pingMs,
 	}
+}
+
+func measurePingPong(conn net.Conn, fallbackStart time.Time) int64 {
+	fallback := time.Since(fallbackStart).Milliseconds()
+	var payload [8]byte
+	nonce := time.Now().UnixNano()
+	binary.BigEndian.PutUint64(payload[:], uint64(nonce))
+	pingPkt := buildPacket(0x01, payload[:])
+	pingStart := time.Now()
+	if _, err := conn.Write(pingPkt); err != nil {
+		return fallback
+	}
+	pktLen, err := readVarInt(conn)
+	if err != nil || pktLen <= 0 || pktLen > 64 {
+		return fallback
+	}
+	buf := make([]byte, pktLen)
+	if _, err := io.ReadFull(conn, buf); err != nil {
+		return fallback
+	}
+	r := bytes.NewReader(buf)
+	pktID, err := readVarInt(r)
+	if err != nil || pktID != 0x01 || r.Len() != 8 {
+		return fallback
+	}
+	return time.Since(pingStart).Milliseconds()
 }

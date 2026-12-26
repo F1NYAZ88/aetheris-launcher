@@ -16,6 +16,8 @@ test('HTML references, SVG symbols and flat styles', () => {
   for (const [, id] of html.matchAll(/<use\b[^>]*href="#([^"]+)"/g)) assert.ok(known.has(id), id);
   for (const [, id] of source.matchAll(/['"]#(ico-[\w-]+)['"]/g)) assert.ok(known.has(id), id);
   assert.doesNotMatch(read('styles.css'), /gradient\(|inset /i);
+  assert.doesNotMatch(html, /mc-heads\.net/i);
+  assert.doesNotMatch(source, /mc-heads\.net/i);
 });
 
 // Evaluate the renderer without mounting the app or connecting to the bridge.
@@ -37,6 +39,9 @@ test('split log lines and stack traces keep their level', () => {
   assert.equal(run("logFilter = 'ERROR'; visibleLogs()"), '[ERROR] boom\n   at stack');
   assert.equal(run("logFilter = 'Launcher'; visibleLogs()"), '[Launcher] init');
   assert.equal(run("logFilter = 'WARN'; visibleLogs()"), '[Main/WARN] warning');
+  run('logLines = []; appendLog("[Launcher] starting\\n"); appendLog("plain output\\n")');
+  assert.equal(run("logFilter = 'Launcher'; visibleLogs()"), '[Launcher] starting');
+  assert.equal(run("logFilter = 'INFO'; visibleLogs()"), 'plain output\n');
 });
 
 test('snow respects focus, visibility, game and reduced motion', () => {
@@ -58,12 +63,11 @@ test('snow respects focus, visibility, game and reduced motion', () => {
   assert.equal(run("state.snowMode = 'off'; syncSnowRuntime(); snowController.running"), false);
 });
 
-test('local landscape transitions and launch countdown', () => {
+test('local landscape transitions', () => {
   const run = renderer();
   run('const panel = {dataset: {}}; document.getElementById = () => panel');
   for (const [hour, phase] of [[5,'night'], [6,'morning'], [10,'day'], [17,'sunset'], [21,'night']]) {
     assert.equal(run('Date.prototype.getHours = () => ' + hour + '; updateLandscape(); panel.dataset.time'), phase);
   }
-  assert.equal(run('formatCountdownParts(SERVER_LAUNCH_AT_MS - 1).seconds'), '01');
-  assert.ok(run('formatCountdownParts(SERVER_LAUNCH_AT_MS).launched'));
+  assert.doesNotMatch(read('index.html'), /countdownCard/);
 });

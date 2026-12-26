@@ -100,6 +100,7 @@
     restartGame: (opts) => rpc('game:restart', opts),
     checkUpdate: () => rpc('update:check'),
     installUpdate: (version) => rpc('update:install', version),
+    quitApp: () => rpc('app:quit'),
     killGame: () => rpc('game:kill'),
 
     onProgress: (cb) => subscribe('launcher:progress', cb),

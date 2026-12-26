@@ -36,6 +36,7 @@ type PlatformHooks struct {
 	SetWindowTheme   func(dark bool)
 	SetWindowVisible func(visible bool)
 	AfterLaunch      func(string)
+	Quit             func()
 }
 
 type sseEvent struct {
@@ -52,6 +53,7 @@ type App struct {
 	token string
 
 	prepareMu       sync.Mutex // Launch and manual sync both write to the same installation.
+	updateMu        sync.Mutex // Self-update does not touch Minecraft files or running sessions.
 	gameMu          sync.Mutex
 	runningGame     *launcher.RunningGame
 	restarting      bool
@@ -267,8 +269,17 @@ func decodeParam[T any](raw json.RawMessage) (T, error) {
 }
 
 func (a *App) dispatchRPC(ctx context.Context, method string, rawParams json.RawMessage) (any, error) {
-	// Serialize token rotation, login and logout with game preparation.
-	if method == "game:launch" || method == "game:restart" || method == "update:install" || method == "modpack:sync" || strings.HasPrefix(method, "auth:") {
+	// Serialize launcher self-updates independently of game preparation/runtime.
+	if method == "update:install" {
+		if !a.updateMu.TryLock() {
+			return nil, errors.New("обновление уже скачивается")
+		}
+		defer a.updateMu.Unlock()
+	}
+
+	// Serialize game preparation and modpack writes with auth mutations.
+	// Keep auth available while the game is already running (only block while launching/syncing).
+	if method == "game:launch" || method == "game:restart" || method == "modpack:sync" || strings.HasPrefix(method, "auth:") {
 		if !a.prepareMu.TryLock() {
 			return nil, errors.New("уже идёт подготовка игры")
 		}
@@ -294,7 +305,7 @@ func (a *App) dispatchRPC(ctx context.Context, method string, rawParams json.Raw
 			if err != nil {
 				return nil, err
 			}
-		} else if running && method != "auth:selectAccount" && method != "auth:loginOffline" {
+		} else if running && (method == "game:launch" || method == "modpack:sync") {
 			return nil, errors.New("игра уже запущена")
 		}
 	}
@@ -664,6 +675,13 @@ func (a *App) dispatchRPC(ctx context.Context, method string, rawParams json.Raw
 		}
 		close(registered)
 		return map[string]any{"pid": 1, "versionId": targetVersion}, nil
+
+	case "app:quit":
+		if a.hooks.Quit != nil {
+			a.hooks.Quit()
+			return true, nil
+		}
+		return false, nil
 
 	case "game:kill":
 		a.KillRunningGame()

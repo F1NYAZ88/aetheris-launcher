@@ -8,6 +8,7 @@
 #include <string.h>
 
 extern void goOnLinuxDialogResult(int req_id, const char *path);
+extern void goCancelLinuxDialogs(void);
 extern void goOnLinuxWindowActive(int active);
 
 static GtkWidget *g_main_win = NULL;
@@ -111,9 +112,12 @@ static guint setup_tray(const char *icon_path) {
 		GObject *(*create)(const char*, const char*, int) = dlsym(lib, "app_indicator_new");
 		void (*set_status)(GObject*, int) = dlsym(lib, "app_indicator_set_status");
 		void (*set_menu)(GObject*, GtkMenu*) = dlsym(lib, "app_indicator_set_menu");
+		void (*set_icon_full)(GObject*, const char*, const char*) = dlsym(lib, "app_indicator_set_icon_full");
 		if (create && set_status && set_menu)
 			indicator = create("aetheris-launcher", icon_path, 0);
 		if (indicator) {
+			if (set_icon_full)
+				set_icon_full(indicator, icon_path, "Aetheris");
 			set_menu(indicator, GTK_MENU(tray_menu));
 			set_status(indicator, 1);
 			return g_bus_watch_name(G_BUS_TYPE_SESSION, "org.kde.StatusNotifierWatcher",
@@ -193,6 +197,7 @@ void aetheris_linux_run(const char *icon_path, const char *url, const unsigned c
 
 	g_atomic_int_set(&g_ui_running, TRUE);
 	gtk_main();
+	goCancelLinuxDialogs();
 	if (watch) g_bus_unwatch_name(watch);
 	g_clear_object(&indicator);
 	g_clear_object(&tray_icon);

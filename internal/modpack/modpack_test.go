@@ -131,3 +131,35 @@ func TestFailedSyncKeepsInstalledFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestQuarantineIncompatibleJars(t *testing.T) {
+	dir := t.TempDir()
+	mods := filepath.Join(dir, "mods")
+	if err := os.Mkdir(mods, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := []string{
+		"keep-mod-1.26.2+mc26.3.jar",
+		"keep-regular-26.3.jar",
+		"old-mod-26.2.jar",
+		"old-mc26.2-fabric.jar",
+		"xaeros-minimap-26.3.jar",
+		"vulkancompat-1.0.jar",
+	}
+	for _, name := range files {
+		if err := os.WriteFile(filepath.Join(mods, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	quarantineIncompatibleJars(mods, nil)
+	for _, keep := range []string{"keep-mod-1.26.2+mc26.3.jar", "keep-regular-26.3.jar"} {
+		if _, err := os.Stat(filepath.Join(mods, keep)); err != nil {
+			t.Errorf("valid mod %q was wrongly quarantined", keep)
+		}
+	}
+	for _, moved := range []string{"old-mod-26.2.jar", "old-mc26.2-fabric.jar", "xaeros-minimap-26.3.jar", "vulkancompat-1.0.jar"} {
+		if _, err := os.Stat(filepath.Join(dir, "mods-incompatible-backup", moved)); err != nil {
+			t.Errorf("incompatible mod %q was not quarantined", moved)
+		}
+	}
+}

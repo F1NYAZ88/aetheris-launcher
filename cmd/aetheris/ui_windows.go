@@ -80,6 +80,16 @@ func buildPlatformHooks(_ **app.App) app.PlatformHooks {
 				})
 			}
 		},
+		Quit: func() {
+			mainWinMu.Lock()
+			w := mainWin
+			mainWinMu.Unlock()
+			if w != nil {
+				w.Dispatch(func() {
+					w.Terminate()
+				})
+			}
+		},
 	}
 }
 

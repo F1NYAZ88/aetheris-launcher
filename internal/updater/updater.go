@@ -150,6 +150,9 @@ func Install(ctx context.Context, version string) error {
 	if err != nil {
 		return err
 	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
 	return install(ctx, version, path)
 }
 func install(ctx context.Context, version, path string) error {
@@ -179,6 +182,9 @@ func install(ctx context.Context, version, path string) error {
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".aetheris-*")
 	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			return errors.New("нет прав на обновление папки установки (для .deb обновите пакет через apt)")
+		}
 		return err
 	}
 	defer os.Remove(tmp.Name())

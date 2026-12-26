@@ -101,6 +101,46 @@ function createDropdown(containerId, { options = [], value = '', onChange = null
     else open();
   });
 
+  const focusOptionAt = (idx) => {
+    const items = [...menu.querySelectorAll('.apple-select-option')];
+    if (!items.length) return;
+    const clamped = ((idx % items.length) + items.length) % items.length;
+    items[clamped].focus();
+  };
+
+  trigger.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!root.classList.contains('is-open')) open();
+      const items = [...menu.querySelectorAll('.apple-select-option')];
+      const selIdx = items.findIndex((b) => b.classList.contains('is-selected'));
+      focusOptionAt(selIdx >= 0 ? selIdx : (e.key === 'ArrowDown' ? 0 : items.length - 1));
+    }
+  });
+
+  menu.addEventListener('keydown', (e) => {
+    const items = [...menu.querySelectorAll('.apple-select-option')];
+    const idx = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      focusOptionAt(idx + 1);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      focusOptionAt(idx - 1);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      focusOptionAt(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      focusOptionAt(items.length - 1);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+      trigger.focus();
+    }
+  });
+
   const api = {
     getValue: () => currentValue,
     setValue,
@@ -195,8 +235,13 @@ function appendLog(text) {
   // The final line may continue in the next SSE chunk.
   const tail = logLines.pop();
   if (tail) chunks[0] = tail.text + chunks[0];
-  let level = tail?.level || 'INFO';
+  let level = tail?.level === 'Launcher' && tail.text === '' ? 'INFO' : (tail?.level || 'INFO');
   for (const line of chunks) {
+    if (line === '' && level === 'Launcher') {
+      logLines.push({ text: line, level: 'INFO' });
+      level = 'INFO';
+      continue;
+    }
     level = logLevel(line, level);
     logLines.push({ text: line, level });
   }
@@ -362,7 +407,7 @@ async function renderAvatar(avatar, account, force = false) {
   avatar.textContent = username.charAt(0).toUpperCase();
   const src = isDrasl
     ? await window.launcherAPI.skinHead(id, force).catch(() => '')
-    : 'https://mc-heads.net/avatar/' + encodeURIComponent(username) + '/64';
+    : '';
   if (!src || avatar.dataset.account !== id) return false;
   const img = document.createElement('img');
   img.alt = '';
@@ -638,15 +683,17 @@ function renderSettingsForm() {
   const s = state.settings;
   if (!s) return;
 
-  const maxSystemCap = Math.min(16384, Math.max(2048, Math.floor(state.systemRamMb / 256) * 256));
+  const maxSystemCap = Math.min(32768, Math.max(2048, Math.floor(state.systemRamMb / 256) * 256));
+  const clampedMin = Math.max(512, Math.min(maxSystemCap, s.ramMinMb));
+  const clampedMax = Math.max(clampedMin, Math.min(maxSystemCap, s.ramMaxMb));
   el('ramMaxRange').max = String(maxSystemCap);
   el('ramMinRange').max = String(maxSystemCap);
   el('systemRamLabel').textContent = `Система: ${state.systemRamMb} МБ`;
 
-  el('ramMinRange').value = String(s.ramMinMb);
-  el('ramMaxRange').value = String(s.ramMaxMb);
-  el('ramMinVal').textContent = `${s.ramMinMb} МБ`;
-  el('ramMaxVal').textContent = `${s.ramMaxMb} МБ`;
+  el('ramMinRange').value = String(clampedMin);
+  el('ramMaxRange').value = String(clampedMax);
+  el('ramMinVal').textContent = `${clampedMin} МБ`;
+  el('ramMaxVal').textContent = `${clampedMax} МБ`;
 
   el('javaPathInput').value = s.javaPath || '';
   el('jvmArgsInput').value = s.jvmArgs || '';
@@ -866,55 +913,6 @@ function renderServerSection() {
   }
 }
 
-// Target server launch: December 26, 2026 at 16:00 MSK (UTC+3)
-const SERVER_LAUNCH_AT_MS = Date.parse('2026-12-26T16:00:00+03:00');
-let countdownTimerId = null;
-
-function formatCountdownParts(nowMs = Date.now()) {
-  const diff = SERVER_LAUNCH_AT_MS - nowMs;
-  if (!Number.isFinite(diff) || diff <= 0) {
-    return { launched: true, days: '00', hours: '00', minutes: '00', seconds: '00' };
-  }
-  const totalSec = Math.ceil(diff / 1000);
-  const days = Math.floor(totalSec / 86400);
-  const hours = Math.floor((totalSec % 86400) / 3600);
-  const minutes = Math.floor((totalSec % 3600) / 60);
-  const seconds = totalSec % 60;
-  const pad = (n) => String(n).padStart(2, '0');
-  return {
-    launched: false,
-    days: pad(days),
-    hours: pad(hours),
-    minutes: pad(minutes),
-    seconds: pad(seconds),
-  };
-}
-
-function updateCountdownUI(nowMs = Date.now()) {
-  const parts = formatCountdownParts(nowMs);
-  const grid = el('countdownGrid');
-  if (grid.classList.contains('hidden') !== parts.launched) {
-    grid.classList.toggle('hidden', parts.launched);
-    el('countdownLive').classList.toggle('hidden', !parts.launched);
-    el('countdownLabel').textContent = parts.launched ? 'Открытие сервера' : 'До запуска сервера';
-  }
-  if (parts.launched) {
-    return;
-  }
-  for (const [id, value] of [
-    ['cdDays', parts.days], ['cdHours', parts.hours],
-    ['cdMinutes', parts.minutes], ['cdSeconds', parts.seconds],
-  ]) {
-    const digit = el(id);
-    if (digit.textContent === value) continue;
-    digit.textContent = value;
-    if (!reducedMotion.matches && digit.animate) {
-      digit.animate([{ opacity: .4, transform: 'translateY(-3px)' }, { opacity: 1, transform: 'none' }], 160);
-    }
-  }
-  countdownTimerId = setTimeout(updateCountdownUI, 1000 - nowMs % 1000);
-}
-
 const SERVER_REFRESH_MS = 30000;
 let pingTimerId = null;
 let lastPingAt = 0;
@@ -943,8 +941,6 @@ function updateLandscape() {
 function syncHomeTimers() {
   clearTimeout(landscapeTimer);
   if (homeIsActive()) updateLandscape();
-  clearTimeout(countdownTimerId);
-  if (homeIsActive()) updateCountdownUI();
   schedulePing();
 }
 
@@ -1000,10 +996,15 @@ function applySidebarCollapsed(collapsed) {
 }
 
 async function toggleTheme() {
-  const current = normalizeTheme(state.settings?.theme);
-  const nextTheme = current === 'dark' ? 'light' : 'dark';
+  const prevTheme = normalizeTheme(state.settings?.theme);
+  const nextTheme = prevTheme === 'dark' ? 'light' : 'dark';
   applyTheme(nextTheme);
-  state.settings = await window.launcherAPI.updateSettings({ theme: nextTheme });
+  try {
+    state.settings = await window.launcherAPI.updateSettings({ theme: nextTheme });
+  } catch (err) {
+    applyTheme(prevTheme);
+    showToast(err.message, true);
+  }
 }
 
 async function toggleSnow() {
@@ -1012,9 +1013,15 @@ async function toggleSnow() {
 }
 
 async function toggleSidebar() {
-  const nextCollapsed = !Boolean(state.settings?.sidebarCollapsed);
+  const prevCollapsed = Boolean(state.settings?.sidebarCollapsed);
+  const nextCollapsed = !prevCollapsed;
   applySidebarCollapsed(nextCollapsed);
-  state.settings = await window.launcherAPI.updateSettings({ sidebarCollapsed: nextCollapsed });
+  try {
+    state.settings = await window.launcherAPI.updateSettings({ sidebarCollapsed: nextCollapsed });
+  } catch (err) {
+    applySidebarCollapsed(prevCollapsed);
+    showToast(err.message, true);
+  }
 }
 
 async function refreshInstallation() {
@@ -1053,10 +1060,15 @@ async function startGameLaunch(restart = false) {
     await refreshInstallation();
   } catch (err) {
     if (restart) {
-      state.isGameRunning = (await window.launcherAPI.getState()).isGameRunning;
+      try {
+        state.isGameRunning = (await window.launcherAPI.getState()).isGameRunning;
+      } catch {
+        // Keep last known running flag if backend state fetch also failed.
+      }
       syncSnowRuntime();
       syncHomeTimers();
     }
+    appendLog(`[Launcher ERROR] ${err.message}\n`);
     setProgress(`Ошибка: ${err.message}`, null, true);
     showToast(err.message, true);
   } finally {
@@ -1164,8 +1176,13 @@ function bindEvents() {
     }
   });
 
+  let addingOffline = false;
   const handleOfflineAdd = async () => {
+    if (addingOffline) return;
     const nick = el('offlineUsernameInput').value.trim();
+    const btn = el('btnAddOffline');
+    addingOffline = true;
+    btn.disabled = true;
     try {
       state.settings = await window.launcherAPI.loginOffline(nick);
       el('offlineUsernameInput').value = '';
@@ -1175,6 +1192,9 @@ function bindEvents() {
       showToast(`Аккаунт ${nick} добавлен`);
     } catch (err) {
       showToast(err.message, true);
+    } finally {
+      addingOffline = false;
+      btn.disabled = false;
     }
   };
   el('btnAddOffline').addEventListener('click', handleOfflineAdd);
@@ -1204,9 +1224,15 @@ function bindEvents() {
     ],
     value: 'dark',
     onChange: async (nextVal) => {
+      const prevTheme = normalizeTheme(state.settings?.theme);
       const nextTheme = normalizeTheme(nextVal);
       applyTheme(nextTheme);
-      state.settings = await window.launcherAPI.updateSettings({ theme: nextTheme });
+      try {
+        state.settings = await window.launcherAPI.updateSettings({ theme: nextTheme });
+      } catch (err) {
+        applyTheme(prevTheme);
+        showToast(err.message, true);
+      }
     },
   });
 
@@ -1271,14 +1297,28 @@ function bindEvents() {
   });
 
   el('btnSaveSettings').addEventListener('click', async () => {
+    const gameDir = el('gameDirInput').value.trim();
+    if (!gameDir) {
+      showToast('Укажите директорию игры', true);
+      el('gameDirInput').focus();
+      return;
+    }
+    const rawMin = Number(el('ramMinRange').value);
+    const rawMax = Number(el('ramMaxRange').value);
+    const ramMinMb = Math.max(512, Math.min(32768, Number.isFinite(rawMin) ? rawMin : 1024));
+    const ramMaxMb = Math.max(ramMinMb, Math.min(32768, Number.isFinite(rawMax) ? rawMax : 4096));
+    const rawW = Number(el('winWidthInput').value);
+    const rawH = Number(el('winHeightInput').value);
+    const windowWidth = Math.max(320, Math.min(7680, Number.isFinite(rawW) && rawW > 0 ? Math.round(rawW) : 854));
+    const windowHeight = Math.max(240, Math.min(4320, Number.isFinite(rawH) && rawH > 0 ? Math.round(rawH) : 480));
     const payload = {
-      ramMinMb: Number(el('ramMinRange').value),
-      ramMaxMb: Number(el('ramMaxRange').value),
+      ramMinMb,
+      ramMaxMb,
       javaPath: el('javaPathInput').value.trim(),
       jvmArgs: el('jvmArgsInput').value.trim(),
-      gameDir: el('gameDirInput').value.trim(),
-      windowWidth: Number(el('winWidthInput').value) || 854,
-      windowHeight: Number(el('winHeightInput').value) || 480,
+      gameDir,
+      windowWidth,
+      windowHeight,
       afterLaunchAction: dropdownRegistry.get('afterLaunchSelect').getValue(),
       theme: normalizeTheme(dropdownRegistry.get('themeSelect')?.getValue()),
       snowMode: state.snowMode,
@@ -1316,7 +1356,14 @@ function bindEvents() {
   el('btnRestartGame').addEventListener('click', () => startGameLaunch(true));
 
   el('btnKillGame').addEventListener('click', async () => {
-    await window.launcherAPI.killGame();
+    const btn = el('btnKillGame');
+    btn.disabled = true;
+    try {
+      await window.launcherAPI.killGame();
+    } catch (err) {
+      btn.disabled = false;
+      showToast(err.message, true);
+    }
   });
 
   window.launcherAPI.onPlay(() => startGameLaunch());
@@ -1367,13 +1414,24 @@ async function checkUpdate() {
   const button = el('btnUpdate');
   label.textContent = 'Доступна версия ' + version;
   el('updateBanner').classList.remove('hidden');
+  let updateReady = false;
   button.addEventListener('click', async () => {
+    if (updateReady) {
+      try {
+        await window.launcherAPI.quitApp();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
     button.disabled = true;
     button.textContent = 'Загрузка…';
     try {
       await window.launcherAPI.installUpdate(version);
-      label.textContent = 'Перезапустите лаунчер для обновления';
-      button.classList.add('hidden');
+      updateReady = true;
+      label.textContent = 'Обновление готово — перезапустите лаунчер';
+      button.textContent = 'Закрыть лаунчер';
+      button.disabled = false;
     } catch (err) {
       button.disabled = false;
       button.textContent = 'Обновить';

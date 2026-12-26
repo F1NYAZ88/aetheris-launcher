@@ -72,6 +72,15 @@ func (c *Cache) Get(ctx context.Context, uuid string, force bool) string {
 	c.entries[id] = item
 	c.mu.Unlock()
 	head := c.load(ctx, id)
+	if head == "" && ctx.Err() != nil {
+		c.mu.Lock()
+		if c.entries[id] == item {
+			delete(c.entries, id)
+		}
+		close(item.ready)
+		c.mu.Unlock()
+		return ""
+	}
 	ttl := 10 * time.Minute
 	if head == "" {
 		ttl = 30 * time.Second

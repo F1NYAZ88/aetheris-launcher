@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,8 +19,17 @@ import (
 )
 
 // Client is the shared HTTP client for artifact and metadata downloads.
+// Use transport timeouts instead of a hard total Timeout so large files
+// do not abort mid-body on slow connections.
 var Client = &http.Client{
-	Timeout: 60 * time.Second,
+	Transport: &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		IdleConnTimeout:       60 * time.Second,
+		MaxIdleConnsPerHost:   8,
+	},
 }
 
 // DownloadTask describes a single file download with optional SHA-1 check.
@@ -59,7 +69,7 @@ func FileMatchesSHA1(filePath, expectedSHA1 string) bool {
 		return false
 	}
 	if expectedSHA1 == "" {
-		return true
+		return st.Size() > 0
 	}
 	actual, err := ComputeSHA1(filePath)
 	if err != nil {
@@ -127,11 +137,25 @@ func DownloadFile(ctx context.Context, url, destPath, expectedSHA1 string) (skip
 		}
 	}
 
-	if err := os.Rename(tmpPath, destPath); err != nil {
+	if err := renameWithRetry(tmpPath, destPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return false, err
 	}
 	return false, nil
+}
+
+func renameWithRetry(src, dst string) error {
+	var err error
+	for attempt := range 3 {
+		err = os.Rename(src, dst)
+		if err == nil {
+			return nil
+		}
+		if attempt < 2 {
+			time.Sleep(time.Duration(attempt+1) * 100 * time.Millisecond)
+		}
+	}
+	return err
 }
 
 // DownloadBatch executes tasks concurrently and reports completions in order of arrival.

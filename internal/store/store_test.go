@@ -11,6 +11,8 @@ func TestStoreMigrationsAndUpdates(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", tmpHome)
 	t.Setenv("HOME", tmpHome)
+	t.Setenv("APPDATA", tmpHome)
+	t.Setenv("LOCALAPPDATA", tmpHome)
 
 	cfgDir := filepath.Join(tmpHome, "aetheris-launcher")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
@@ -85,5 +87,35 @@ func TestWindowAndSnowMigration(t *testing.T) {
 		if c := s.GetPublicSettings(); c.AfterLaunchAction != "tray" || c.SnowMode != "blizzard" {
 			t.Fatal(c)
 		}
+	}
+}
+
+func TestUpdateSettingsValidation(t *testing.T) {
+	dir := t.TempDir()
+	s := &Store{configDir: dir, configPath: filepath.Join(dir, "launcher-config.json"), cfg: defaultConfig(dir)}
+	prevDir := s.cfg.GameDir
+	pub := s.UpdateSettings(map[string]any{
+		"gameDir":           "   ",
+		"ramMinMb":          float64(6144),
+		"ramMaxMb":          float64(2048),
+		"windowWidth":       float64(10),
+		"windowHeight":      float64(99999),
+		"selectedAccountId": "nonexistent",
+		"enabledMods":       []any{"sodium", "sodium", "unknown-mod"},
+	})
+	if pub.GameDir != prevDir {
+		t.Fatalf("blank gameDir should be ignored, got %q", pub.GameDir)
+	}
+	if pub.RamMinMb > pub.RamMaxMb {
+		t.Fatalf("ramMinMb (%d) > ramMaxMb (%d)", pub.RamMinMb, pub.RamMaxMb)
+	}
+	if pub.WindowWidth != 320 || pub.WindowHeight != 4320 {
+		t.Fatalf("unexpected clamped window size: %dx%d", pub.WindowWidth, pub.WindowHeight)
+	}
+	if pub.SelectedAccountId != nil {
+		t.Fatalf("nonexistent account should be rejected, got %v", *pub.SelectedAccountId)
+	}
+	if !slices.Equal(pub.EnabledMods, []string{"sodium"}) {
+		t.Fatalf("unexpected filtered enabledMods: %v", pub.EnabledMods)
 	}
 }

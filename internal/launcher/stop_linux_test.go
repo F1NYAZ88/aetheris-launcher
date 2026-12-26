@@ -8,7 +8,7 @@ import (
 
 func TestStopBeforeRestart(t *testing.T) {
 	exited := false
-	game, err := spawnMinecraft("/bin/sleep", []string{"30"}, t.TempDir(), func(string) {}, func(int, string) { exited = true })
+	game, err := spawnMinecraft("/bin/sleep", []string{"30"}, t.TempDir(), false, func(string) {}, func(int, string) { exited = true })
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -676,90 +676,6 @@ button:focus-visible, input:focus-visible {
   opacity: .94;
 }
 
-.countdown-card {
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 16px 22px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.countdown-head {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.calendar-icon {
-  width: 40px;
-  height: 40px;
-  padding: 9px;
-  color: var(--accent-text);
-  border-radius: 10px;
-  background: var(--accent-soft);
-}
-
-.countdown-label {
-  font-weight: 600;
-}
-
-.countdown-date {
-  color: var(--text-muted);
-  font-size: 12px;
-  margin-top: 3px;
-}
-
-.countdown-grid {
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  gap: clamp(5px, 1vw, 14px);
-}
-
-.countdown-unit {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  min-width: 48px;
-  gap: 2px;
-}
-
-.countdown-num {
-  font-size: 28px;
-  font-weight: 600;
-  line-height: 1.05;
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-main);
-}
-
-.countdown-cap {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.countdown-sep {
-  font-size: 22px;
-  font-weight: 500;
-  line-height: 1.15;
-  color: var(--text-muted);
-  opacity: 0.55;
-}
-
-.countdown-live {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 6px 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-main);
-}
-
 .grouped-card {
   background: var(--bg-card);
   border: 1px solid var(--border);
@@ -1628,7 +1544,6 @@ input[type="range"] {
   .tab-panel { padding-top: 16px; padding-bottom: 16px; }
   .play-home { gap: 12px; }
   .home-brand { height: clamp(132px, 29vh, 184px); }
-  .countdown-card { padding: 12px 18px; }
   .group-row { min-height: 46px; padding: 9px 18px; }
   .launch-bar { padding-top: 10px; padding-bottom: 10px; }
 }
@@ -1636,13 +1551,12 @@ input[type="range"] {
 @media (max-width: 970px) {
   .tab-panel { padding-left: 20px; padding-right: 20px; }
   .home-subtitle { font-size: 12px; }
-  .countdown-grid { gap: 5px; }
   .mod-filters button { padding: 6px 8px; }
 }
 
 @media (max-width: 840px) {
-  .folder-action span, .calendar-icon { display: none; }
-  .group-row, .countdown-card, .mod-tools, .group-value-wrap { flex-wrap: wrap; }
+  .folder-action span { display: none; }
+  .group-row, .mod-tools, .group-value-wrap { flex-wrap: wrap; }
   .group-value-wrap { justify-content: flex-end; }
   .mod-search { min-width: 220px; }
   .btn-play { min-width: 120px; }

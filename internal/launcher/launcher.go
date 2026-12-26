@@ -353,7 +353,7 @@ func collectLibraryDownloads(gameDir string, libraries []Library, features map[s
 				seenCP[destPath] = true
 				classpathEntries = append(classpathEntries, destPath)
 			}
-			if strings.Contains(lib.Name, ":natives-"+osName) {
+			if strings.Contains(lib.Name, ":natives-"+osName) || (osName == "osx" && strings.Contains(lib.Name, ":natives-macos")) {
 				nativeJars = append(nativeJars, destPath)
 			}
 		}
@@ -396,10 +396,11 @@ func extractNatives(nativeJars []string, nativesDir string) error {
 	}
 	absPrefix := absBase + string(filepath.Separator)
 
+	const maxNativeEntryBytes = 64 << 20
 	for _, jarPath := range nativeJars {
 		zr, err := zip.OpenReader(jarPath)
 		if err != nil {
-			continue
+			return fmt.Errorf("не удалось открыть нативную библиотеку %s: %w", filepath.Base(jarPath), err)
 		}
 		for _, entry := range zr.File {
 			if entry.FileInfo().IsDir() {
@@ -419,20 +420,28 @@ func extractNatives(nativeJars []string, nativesDir string) error {
 			}
 			rc, err := entry.Open()
 			if err != nil {
-				continue
+				_ = zr.Close()
+				return fmt.Errorf("не удалось прочитать %s из %s: %w", name, filepath.Base(jarPath), err)
 			}
-			data, err := io.ReadAll(rc)
+			data, err := io.ReadAll(io.LimitReader(rc, maxNativeEntryBytes+1))
 			_ = rc.Close()
 			if err != nil {
 				_ = zr.Close()
 				return err
+			}
+			if len(data) > maxNativeEntryBytes {
+				_ = zr.Close()
+				return fmt.Errorf("файл %s в %s превышает допустимый размер", name, filepath.Base(jarPath))
 			}
 			if err := os.WriteFile(target, data, 0o755); err != nil {
 				_ = zr.Close()
 				return err
 			}
 			if !strings.Contains(name, "/") {
-				_ = os.WriteFile(filepath.Join(absBase, "java", name), data, 0o755)
+				if err := os.WriteFile(filepath.Join(absBase, "java", name), data, 0o755); err != nil {
+					_ = zr.Close()
+					return err
+				}
 			}
 		}
 		_ = zr.Close()
@@ -485,16 +494,33 @@ func expandArgumentList(rawItems []json.RawMessage, vars map[string]string, feat
 	return result
 }
 
-var tokenRe = regexp.MustCompile(`[^\s"]+|"[^"]*"`)
-
 func parseCustomJvmArgs(raw string) []string {
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
-	tokens := tokenRe.FindAllString(raw, -1)
-	out := make([]string, 0, len(tokens))
-	for _, t := range tokens {
-		out = append(out, strings.Trim(t, `"`))
+	var out []string
+	var cur strings.Builder
+	inQuote := false
+	hasToken := false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		switch {
+		case c == '"':
+			inQuote = !inQuote
+			hasToken = true
+		case !inQuote && (c == ' ' || c == '\t' || c == '\r' || c == '\n'):
+			if hasToken {
+				out = append(out, cur.String())
+				cur.Reset()
+				hasToken = false
+			}
+		default:
+			cur.WriteByte(c)
+			hasToken = true
+		}
+	}
+	if hasToken {
+		out = append(out, cur.String())
 	}
 	return out
 }
@@ -659,9 +685,10 @@ func PrepareAndLaunch(
 	}
 
 	cpList := append([]string(nil), classpathEntries...)
-	if _, err := os.Stat(clientJarPath); err == nil {
-		cpList = append(cpList, clientJarPath)
+	if _, err := os.Stat(clientJarPath); err != nil {
+		return nil, fmt.Errorf("не найден файл клиента Minecraft %s.jar: %w", jarVersionID, err)
 	}
+	cpList = append(cpList, clientJarPath)
 	classpath := strings.Join(cpList, string(os.PathListSeparator))
 
 	winW := settings.WindowWidth
@@ -783,20 +810,24 @@ func PrepareAndLaunch(
 	if err := ensureCommunityServer(gameDir); err != nil {
 		return nil, fmt.Errorf("список серверов: %w", err)
 	}
-	if settings.AfterLaunchAction == "close" {
+	detach := settings.AfterLaunchAction == "close"
+	if detach {
 		onLog = nil
 	}
-	return spawnMinecraft(javaInfo.Path, finalArgs, gameDir, onLog, onExit)
+	return spawnMinecraft(javaInfo.Path, finalArgs, gameDir, detach, onLog, onExit)
 }
 
 func redactToken(log func(string), token string) func(string) {
 	return func(line string) { log(strings.ReplaceAll(line, token, "[скрыто]")) }
 }
 
-func spawnMinecraft(javaBin string, args []string, gameDir string, onLog func(string), onExit func(int, string)) (*RunningGame, error) {
+func spawnMinecraft(javaBin string, args []string, gameDir string, detach bool, onLog func(string), onExit func(int, string)) (*RunningGame, error) {
 	cmd := exec.Command(javaBin, args...)
 	cmd.Dir = gameDir
 	platform.HideProcessWindow(cmd)
+	if detach {
+		detachProcess(cmd)
+	}
 
 	var stdout, stderr io.ReadCloser
 	var err error

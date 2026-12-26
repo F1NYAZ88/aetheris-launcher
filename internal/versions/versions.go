@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -72,7 +74,7 @@ func fetchJSON(ctx context.Context, rawURL string, dst any) error {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("ошибка запроса %s: HTTP %d", rawURL, resp.StatusCode)
 	}
-	return json.NewDecoder(resp.Body).Decode(dst)
+	return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(dst)
 }
 
 func getMojangManifest(ctx context.Context, forceRefresh bool) (*mojangManifest, error) {
@@ -248,7 +250,32 @@ func InstallFabricVersion(ctx context.Context, gameDir, mcVersion, loaderVersion
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(versionDir, versionID+".json"), pretty, 0o644); err != nil {
+	tmp, err := os.CreateTemp(versionDir, ".version-*")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(pretty); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := os.Rename(tmpPath, filepath.Join(versionDir, versionID+".json")); err != nil {
+		_ = os.Remove(tmpPath)
 		return "", err
 	}
 
@@ -258,13 +285,58 @@ func InstallFabricVersion(ctx context.Context, gameDir, mcVersion, loaderVersion
 	return versionID, nil
 }
 
+func fabricLoaderVersion(id string) []int {
+	rest := strings.TrimPrefix(id, "fabric-loader-")
+	parts := strings.Split(rest, "-")
+	if len(parts) < 2 {
+		return nil
+	}
+	nums := strings.Split(parts[0], ".")
+	out := make([]int, 0, len(nums))
+	for _, n := range nums {
+		v, err := strconv.Atoi(n)
+		if err != nil {
+			return nil
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+func compareVersionParts(a, b []int) int {
+	for i := 0; i < len(a) && i < len(b); i++ {
+		if a[i] != b[i] {
+			if a[i] > b[i] {
+				return 1
+			}
+			return -1
+		}
+	}
+	if len(a) > len(b) {
+		return 1
+	}
+	if len(a) < len(b) {
+		return -1
+	}
+	return 0
+}
+
 // EnsureTargetFabricInstalled ensures Minecraft 26.3 + Fabric Loader are installed in gameDir.
 func EnsureTargetFabricInstalled(ctx context.Context, gameDir string, onProgress func(modpack.Progress)) (string, error) {
 	installed := GetInstalledVersions(gameDir)
+	var bestID string
+	var bestVer []int
 	for _, v := range installed {
 		if v.Loader == "fabric" && ((v.InheritsFrom != nil && *v.InheritsFrom == modpack.TargetMCVersion) || strings.HasSuffix(v.ID, "-"+modpack.TargetMCVersion)) {
-			return v.ID, nil
+			ver := fabricLoaderVersion(v.ID)
+			if bestID == "" || compareVersionParts(ver, bestVer) > 0 || (compareVersionParts(ver, bestVer) == 0 && v.ID > bestID) {
+				bestID = v.ID
+				bestVer = ver
+			}
 		}
+	}
+	if bestID != "" {
+		return bestID, nil
 	}
 	return InstallFabricVersion(ctx, gameDir, modpack.TargetMCVersion, "", onProgress)
 }

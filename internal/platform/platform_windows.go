@@ -33,6 +33,7 @@ var (
 	procCryptUnprotectData   = crypt32.NewProc("CryptUnprotectData")
 	procDwmSetWindowAttr     = dwmapi.NewProc("DwmSetWindowAttribute")
 	procShowWindow           = user32.NewProc("ShowWindow")
+	procIsIconic             = user32.NewProc("IsIconic")
 	procSetForegroundWindow  = user32.NewProc("SetForegroundWindow")
 	procIsWindowVisible      = user32.NewProc("IsWindowVisible")
 	procMessageBoxW          = user32.NewProc("MessageBoxW")
@@ -281,11 +282,16 @@ func SetWindowVisible(hwnd uintptr, visible bool) {
 		return
 	}
 	const (
-		swHide = 0
-		swShow = 9
+		swHide    = 0
+		swShow    = 5
+		swRestore = 9
 	)
 	if visible {
-		_, _, _ = procShowWindow.Call(hwnd, swShow)
+		if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
+			_, _, _ = procShowWindow.Call(hwnd, swRestore)
+		} else {
+			_, _, _ = procShowWindow.Call(hwnd, swShow)
+		}
 		_, _, _ = procSetForegroundWindow.Call(hwnd)
 	} else {
 		_, _, _ = procShowWindow.Call(hwnd, swHide)

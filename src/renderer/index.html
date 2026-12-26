@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta
     http-equiv="Content-Security-Policy"
-    content="default-src 'self'; connect-src 'self'; img-src 'self' data: https://mc-heads.net; style-src 'self' 'unsafe-inline'; script-src 'self';"
+    content="default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self';"
   />
   <title>Aetheris</title>
   <link rel="stylesheet" href="styles.css" />
@@ -88,10 +88,6 @@
       <rect x="3" y="4" width="18" height="16" rx="3"/>
       <circle cx="8.5" cy="9.5" r="1.5"/>
       <path d="m5 20 5-6 2 2 4-5 5 6"/>
-    </symbol>
-    <symbol id="ico-calendar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round">
-      <rect x="3" y="5" width="18" height="16" rx="3"/>
-      <path d="M7.5 3v4M16.5 3v4M3 10h18M8 14h1m3 0h1m3 0h1m-9 3.5h1m3 0h1"/>
     </symbol>
     <symbol id="ico-server" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round">
       <rect x="3" y="4" width="18" height="7" rx="2.5"/>
@@ -309,41 +305,6 @@
             </svg>
             <h1 class="home-title">Aetheris</h1>
             <p class="home-subtitle"><svg class="ui-icon"><use href="#ico-versions"></use></svg>Minecraft 26.3 <span>·</span> Fabric</p>
-          </div>
-
-          <div class="countdown-card" id="countdownCard">
-            <div class="countdown-head">
-              <svg class="calendar-icon"><use href="#ico-calendar"></use></svg>
-              <div>
-                <div class="countdown-label" id="countdownLabel">До запуска сервера</div>
-                <div class="countdown-date" id="countdownDate">26 декабря, 16:00 МСК</div>
-              </div>
-            </div>
-            <div class="countdown-grid" id="countdownGrid">
-              <div class="countdown-unit">
-                <span class="countdown-num" id="cdDays">00</span>
-                <span class="countdown-cap">дн</span>
-              </div>
-              <span class="countdown-sep">:</span>
-              <div class="countdown-unit">
-                <span class="countdown-num" id="cdHours">00</span>
-                <span class="countdown-cap">ч</span>
-              </div>
-              <span class="countdown-sep">:</span>
-              <div class="countdown-unit">
-                <span class="countdown-num" id="cdMinutes">00</span>
-                <span class="countdown-cap">мин</span>
-              </div>
-              <span class="countdown-sep">:</span>
-              <div class="countdown-unit">
-                <span class="countdown-num" id="cdSeconds">00</span>
-                <span class="countdown-cap">сек</span>
-              </div>
-            </div>
-            <div class="countdown-live hidden" id="countdownLive">
-              <span class="status-dot is-online"></span>
-              <span>Сервер запущен</span>
-            </div>
           </div>
 
           <div class="grouped-card">

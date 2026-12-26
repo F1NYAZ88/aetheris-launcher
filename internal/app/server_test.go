@@ -18,6 +18,8 @@ func TestHTTPBridgeSecurityRPCAndSSE(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", tmpHome)
 	t.Setenv("HOME", tmpHome)
+	t.Setenv("APPDATA", tmpHome)
+	t.Setenv("LOCALAPPDATA", tmpHome)
 
 	st, err := store.New()
 	if err != nil {
@@ -171,11 +173,23 @@ func TestHTTPBridgeSecurityRPCAndSSE(t *testing.T) {
 func TestBusyInstallationRejectsConcurrentWrites(t *testing.T) {
 	a := &App{}
 	a.prepareMu.Lock()
-	defer a.prepareMu.Unlock()
-	for _, method := range []string{"game:launch", "game:restart", "update:install", "modpack:sync"} {
+	for _, method := range []string{"game:launch", "game:restart", "modpack:sync", "auth:loginDrasl"} {
 		if _, err := a.dispatchRPC(t.Context(), method, nil); err == nil {
+			a.prepareMu.Unlock()
 			t.Fatalf("%s allowed during another installation", method)
 		}
+	}
+	a.updateInstalled = true
+	if _, err := a.dispatchRPC(t.Context(), "update:install", nil); err == nil || err.Error() != "обновление уже подготовлено" {
+		a.prepareMu.Unlock()
+		t.Fatalf("update:install should not be blocked by prepareMu, got: %v", err)
+	}
+	a.prepareMu.Unlock()
+
+	a.updateMu.Lock()
+	defer a.updateMu.Unlock()
+	if _, err := a.dispatchRPC(t.Context(), "update:install", nil); err == nil || err.Error() != "обновление уже скачивается" {
+		t.Fatalf("concurrent update:install should be rejected, got: %v", err)
 	}
 }
 
@@ -183,6 +197,8 @@ func TestPrivateSessionExcludedFromRPC(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", tmp)
 	t.Setenv("HOME", tmp)
+	t.Setenv("APPDATA", tmp)
+	t.Setenv("LOCALAPPDATA", tmp)
 	s, err := store.New()
 	if err != nil {
 		t.Fatal(err)

@@ -70,6 +70,17 @@ func goOnLinuxDialogResult(reqID C.int, cPath *C.char) {
 	}
 }
 
+//export goCancelLinuxDialogs
+func goCancelLinuxDialogs() {
+	dialogMu.Lock()
+	pending := dialogMap
+	dialogMap = map[int]chan string{}
+	dialogMu.Unlock()
+	for _, ch := range pending {
+		ch <- ""
+	}
+}
+
 //export goOnLinuxWindowActive
 func goOnLinuxWindowActive(active C.int) {
 	linuxAppMu.RLock()
@@ -115,6 +126,9 @@ func buildPlatformHooks(_ **app.App) app.PlatformHooks {
 			} else {
 				C.aetheris_linux_set_visible(0)
 			}
+		},
+		Quit: func() {
+			C.aetheris_linux_quit()
 		},
 	}
 }

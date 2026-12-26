@@ -31,6 +31,16 @@ type notifyData struct {
 }
 
 var trayAvailable bool // UI thread only
+var isIconic = user32.NewProc("IsIconic")
+
+func showAndFocus(hwnd uintptr) {
+	if iconic, _, _ := isIconic.Call(hwnd); iconic != 0 {
+		showWindow.Call(hwnd, 9) // SW_RESTORE
+	} else {
+		showWindow.Call(hwnd, 5) // SW_SHOW (preserves maximized state)
+	}
+	foreground.Call(hwnd)
+}
 
 func hideToTray(hwnd uintptr) {
 	if trayAvailable {
@@ -57,8 +67,7 @@ func trayMenu(w webview2.WebView, ctrl *app.App) {
 	user32.NewProc("PostMessageW").Call(hwnd, 0, 0, 0)
 	switch cmd {
 	case 1, 2:
-		showWindow.Call(hwnd, 9)
-		foreground.Call(hwnd)
+		showAndFocus(hwnd)
 		if cmd == 2 {
 			ctrl.Emit("launcher:play", true)
 		}
@@ -90,8 +99,7 @@ func installTray(w webview2.WebView, ctrl *app.App) func() {
 		case trayMessage:
 			switch lp {
 			case 0x202:
-				showWindow.Call(h, 9)
-				foreground.Call(h) // WM_LBUTTONUP
+				showAndFocus(h) // WM_LBUTTONUP
 			case 0x205:
 				trayMenu(w, ctrl) // WM_RBUTTONUP
 			}
@@ -105,7 +113,7 @@ func installTray(w webview2.WebView, ctrl *app.App) func() {
 			notify(2)
 			trayAvailable = false
 		case 0x06: // WM_ACTIVATE
-			ctrl.Emit("launcher:windowActive", wp&0xffff != 0)
+			ctrl.Emit("launcher:windowActive", (wp&0xffff != 0) && (wp>>16 == 0))
 		case recreated:
 			if recreated != 0 {
 				trayAvailable = notify(0)
